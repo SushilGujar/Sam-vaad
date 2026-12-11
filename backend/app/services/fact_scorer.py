@@ -203,10 +203,11 @@ async def refine_fact_score_with_llm(
     ai_config: Optional[AIConfig] = None,
 ) -> Optional[Tuple[int, str, List[str], str]]:
     """
-    Optionally refine fact score and explanation using Gemini or OpenAI when API keys exist.
+    Optionally refine fact score and explanation using Gemini, Grok (xAI), or OpenAI when API keys exist.
     Returns (score, summary, claims, engine_name) or None on fallback.
     """
     gemini_key = (ai_config.gemini_api_key if ai_config else None) or os.getenv("GEMINI_API_KEY")
+    xai_key = (ai_config.xai_api_key if ai_config else None) or os.getenv("XAI_API_KEY")
     openai_key = (ai_config.openai_api_key if ai_config else None) or os.getenv("OPENAI_API_KEY")
 
     prompt = (
@@ -236,6 +237,29 @@ async def refine_fact_score_with_llm(
                     summary = str(parsed.get("summary", "")) or f"AI-verified ({sc}/100)."
                     claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
                     return sc, summary, claims, "gemini-2.5-flash"
+        except Exception:
+            pass
+
+    if xai_key:
+        try:
+            from openai import AsyncOpenAI
+
+            grok_model = os.getenv("GROK_MODEL", "grok-2").strip() or "grok-2"
+            client = AsyncOpenAI(api_key=xai_key, base_url="https://api.x.ai/v1", timeout=8.0)
+            resp = await client.chat.completions.create(
+                model=grok_model,
+                response_format={"type": "json_object"},
+                temperature=0.1,
+                messages=[
+                    {"role": "system", "content": "You are a strict fact-checking assistant returning JSON."},
+                    {"role": "user", "content": prompt},
+                ],
+            )
+            parsed = json.loads(resp.choices[0].message.content or "{}")
+            sc = max(0, min(100, int(parsed.get("score", base_score))))
+            summary = str(parsed.get("summary", "")) or f"AI-verified ({sc}/100)."
+            claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
+            return sc, summary, claims, grok_model
         except Exception:
             pass
 

@@ -149,6 +149,7 @@ class PipelineStats(BaseModel):
 class AIConfig(BaseModel):
     gemini_api_key: Optional[str] = None
     openai_api_key: Optional[str] = None
+    xai_api_key: Optional[str] = None
     google_translate_api_key: Optional[str] = None
     meta_access_token: Optional[str] = None
 

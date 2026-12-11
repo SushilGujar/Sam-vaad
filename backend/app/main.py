@@ -81,6 +81,7 @@ async def health() -> Dict[str, object]:
         "supported_languages": SUPPORTED_LANGUAGES,
         "configured_engines": {
             "gemini": bool(os.getenv("GEMINI_API_KEY")),
+            "grok": bool(os.getenv("XAI_API_KEY")),
             "openai": bool(os.getenv("OPENAI_API_KEY")),
             "google_translate": bool(os.getenv("GOOGLE_TRANSLATE_API_KEY")),
             "meta_graph": bool(os.getenv("META_ACCESS_TOKEN")),
@@ -125,6 +126,7 @@ async def api_translate(req: TranslateRequest) -> TranslateResponse:
 async def api_settings_status(cfg: AIConfig) -> Dict[str, bool]:
     return {
         "gemini_ready": bool(cfg.gemini_api_key or os.getenv("GEMINI_API_KEY")),
+        "grok_ready": bool(cfg.xai_api_key or os.getenv("XAI_API_KEY")),
         "openai_ready": bool(cfg.openai_api_key or os.getenv("OPENAI_API_KEY")),
         "google_translate_ready": bool(cfg.google_translate_api_key or os.getenv("GOOGLE_TRANSLATE_API_KEY")),
         "meta_graph_ready": bool(cfg.meta_access_token or os.getenv("META_ACCESS_TOKEN")),

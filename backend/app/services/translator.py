@@ -249,6 +249,7 @@ async def translate_text(text: str, target_language: str = "en", source_language
         return cached_text, src, cached_text != text, cached_engine
 
     gemini_key = (ai_config.gemini_api_key if ai_config else None) or os.getenv("GEMINI_API_KEY")
+    xai_key = (ai_config.xai_api_key if ai_config else None) or os.getenv("XAI_API_KEY")
     openai_key = (ai_config.openai_api_key if ai_config else None) or os.getenv("OPENAI_API_KEY")
     gtrans_key = (ai_config.google_translate_api_key if ai_config else None) or os.getenv("GOOGLE_TRANSLATE_API_KEY")
     target_name = SUPPORTED_LANGUAGES[tgt]
@@ -263,6 +264,19 @@ async def translate_text(text: str, target_language: str = "en", source_language
                     translated = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
                     _TRANSLATION_CACHE[cache_key] = (translated, "gemini-2.5-flash")
                     return translated, src, True, "gemini-2.5-flash"
+        except Exception:
+            pass
+
+    if xai_key:
+        try:
+            from openai import AsyncOpenAI
+            grok_model = os.getenv("GROK_MODEL", "grok-2").strip() or "grok-2"
+            client = AsyncOpenAI(api_key=xai_key, base_url="https://api.x.ai/v1", timeout=6.0)
+            resp = await client.chat.completions.create(model=grok_model, temperature=0.1, messages=[{"role":"system","content":f"Translate accurately into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Output only translation."},{"role":"user","content":text}])
+            translated = (resp.choices[0].message.content or "").strip()
+            if translated:
+                _TRANSLATION_CACHE[cache_key] = (translated, grok_model)
+                return translated, src, True, grok_model
         except Exception:
             pass
 
