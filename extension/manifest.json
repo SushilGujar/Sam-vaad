@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "Samvad — Social Meta Feed",
+  "version": "1.0.0",
+  "description": "Extracts original non-duplicate posts on social feeds, filters noise, displays fact scores, and translates inline.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    },
+    "default_title": "Samvad"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://www.threads.net/*",
+    "https://www.threads.com/*",
+    "https://www.facebook.com/*",
+    "https://www.instagram.com/*",
+    "https://x.com/*",
+    "https://twitter.com/*",
+    "https://bsky.app/*",
+    "https://www.reddit.com/*",
+    "https://mastodon.social/*",
+    "https://localhost:8000/*",
+    "https://127.0.0.1:8000/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.threads.net/*",
+        "https://www.threads.com/*",
+        "https://www.facebook.com/*",
+        "https://www.instagram.com/*",
+        "https://x.com/*",
+        "https://twitter.com/*",
+        "https://bsky.app/*",
+        "https://www.reddit.com/*",
+        "https://mastodon.social/*"
+      ],
+      "js": ["content/content.js"],
+      "css": ["content/content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

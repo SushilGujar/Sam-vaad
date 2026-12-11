@@ -1,0 +1,64 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+body {
+  margin: 0;
+  padding: 12px;
+  line-height: 1.45;
+}
+.sp-header h1 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.sp-sub {
+  margin: 2px 0 12px;
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
+.sp-form {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.sp-field {
+  display: grid;
+  gap: 3px;
+}
+.sp-field label {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.sp-field input,
+.sp-field select {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in oklab, currentColor 25%, transparent);
+}
+.sp-btn {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: none;
+  background: #2563eb;
+  color: #ffffff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.sp-status {
+  font-size: 0.82rem;
+  margin-bottom: 10px;
+}
+.sp-results {
+  display: grid;
+  gap: 8px;
+}
+.sp-card {
+  border: 1px solid color-mix(in oklab, currentColor 20%, transparent);
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 0.84rem;
+}
+.sp-meta {
+  font-weight: 700;
+  margin-bottom: 4px;
+}

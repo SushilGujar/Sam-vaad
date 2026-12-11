@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Samvad Side Panel</title>
+  <link rel="stylesheet" href="sidepanel.css">
+  <script type="module" src="sidepanel.js"></script>
+</head>
+<body>
+  <header class="sp-header">
+    <h1>Samvad</h1>
+    <p class="sp-sub">Originality · Noise Filter · Fact Score · Translate</p>
+  </header>
+
+  <main class="sp-main">
+    <form id="sp-form" class="sp-form">
+      <div class="sp-field">
+        <label for="sp-lang">Preferred Language</label>
+        <select id="sp-lang">
+          <option value="en">English (en)</option>
+          <option value="es">Spanish (es)</option>
+          <option value="fr">French (fr)</option>
+          <option value="de">German (de)</option>
+          <option value="ja">Japanese (ja)</option>
+          <option value="zh-CN">Chinese (zh-CN)</option>
+          <option value="hi">Hindi (hi)</option>
+          <option value="pt">Portuguese (pt)</option>
+        </select>
+      </div>
+
+      <div class="sp-field">
+        <label for="sp-strictness">Noise Strictness</label>
+        <select id="sp-strictness">
+          <option value="relaxed">Relaxed</option>
+          <option value="balanced" selected>Balanced</option>
+          <option value="strict">Strict</option>
+        </select>
+      </div>
+
+      <div class="sp-field">
+        <label for="sp-api">Samvad Backend URL</label>
+        <input id="sp-api" type="url" value="https://127.0.0.1:8000">
+      </div>
+
+      <button type="submit" id="sp-scan-btn" class="sp-btn">Audit Active Social Tab</button>
+      <button type="button" id="sp-sync-btn" class="sp-btn sp-btn--secondary">Sync Tab Posts to Samvad Feed</button>
+    </form>
+
+    <div id="sp-status" class="sp-status" role="status" aria-live="polite"></div>
+    <section id="sp-results" class="sp-results"></section>
+  </main>
+</body>
+</html>

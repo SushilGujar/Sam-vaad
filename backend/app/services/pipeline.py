@@ -1,0 +1,398 @@
+from __future__ import annotations
+
+import asyncio
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from typing import Dict, List
+
+from app.schemas import (
+    CommunityNote,
+    FeedRequest,
+    FeedResponse,
+    PipelineStats,
+    Platform,
+    ProcessedPost,
+    RawPost,
+    SleepingItem,
+    SuppressedItem,
+    TrendingTopic,
+)
+from app.services.oauth import account_status
+from app.services.store import (
+    list_bookmarks,
+    list_community_notes,
+    list_endorsements,
+    list_followed,
+    list_post_views,
+    list_user_posts,
+)
+from app.services.connectors import (
+    fetch_bluesky_posts_with_status,
+    fetch_facebook_posts_with_status,
+    fetch_instagram_posts_with_status,
+    fetch_mastodon_posts_with_status,
+    fetch_reddit_posts_with_status,
+    fetch_rss_posts_with_status,
+    fetch_threads_posts_with_status,
+    fetch_x_posts_with_status,
+    get_curated_demo_posts,
+    parse_raw_paste_text,
+)
+from app.services.dedup import deduplicate_posts
+from app.services.fact_scorer import (
+    finalize_tier,
+    refine_fact_score_with_llm,
+    score_factuality_deterministic,
+)
+from app.services.noise_filter import evaluate_noise
+from app.services.translator import SUPPORTED_LANGUAGES, translate_text
+
+
+def normalize_media(post: RawPost) -> tuple[str, List[Dict[str, object]]]:
+    """Normalize text/image/video/audio/link attachments for rendering."""
+    metadata = post.metadata or {}
+    media_type = post.media_type or "text"
+    media: List[Dict[str, object]] = []
+
+    for item in metadata.get("media", []) if isinstance(metadata.get("media", []), list) else []:
+        if not isinstance(item, dict):
+            continue
+        url = item.get("url") or item.get("src") or item.get("thumb")
+        if url:
+            media.append({
+                "type": item.get("type") or "image",
+                "url": str(url),
+                "thumbnail": item.get("thumbnail") or item.get("preview"),
+                "alt": item.get("alt") or item.get("description") or "",
+            })
+
+    direct_url = metadata.get("media_url") or metadata.get("image_url") or metadata.get("video_url") or metadata.get("audio_url")
+    if direct_url:
+        kind = metadata.get("media_type") or media_type
+        media.append({"type": kind, "url": str(direct_url), "thumbnail": metadata.get("thumbnail"), "alt": metadata.get("alt") or ""})
+
+    if media:
+        distinct_types = {str(item["type"]) for item in media}
+        media_type = next(iter(distinct_types)) if len(distinct_types) == 1 else "mixed"
+
+    return media_type, media
+
+
+async def process_feed(req: FeedRequest) -> FeedResponse:
+    """
+    Full VerityFeed pipeline:
+    1. Ingest posts from requested platforms (Meta Threads Graph API, live public feeds, demo stream, pasted items)
+    2. Extract only original content & suppress exact/repost/near-duplicate clusters
+    3. Filter out noisy / engagement-bait / promo-spam / slop posts
+    4. Compute inbuilt Fact Score (deterministic + optional Gemini/OpenAI refinement)
+    5. Natively translate retained original posts into preferred target language
+    """
+    ingested: List[RawPost] = []
+    allowed_platforms = set(req.platforms)
+
+    if req.include_demo:
+        for p in get_curated_demo_posts():
+            if p.platform in allowed_platforms:
+                ingested.append(p)
+
+    # Always merge user-published Samvad posts when manual/local source is allowed
+    if Platform.MANUAL in allowed_platforms or not allowed_platforms:
+        ingested.extend(list_user_posts())
+
+    if req.custom_posts:
+        ingested.extend(req.custom_posts)
+
+    if req.raw_paste_text and req.raw_paste_text.strip():
+        ingested.extend(parse_raw_paste_text(req.raw_paste_text))
+
+    connector_status: Dict[str, Dict[str, object]] = {}
+    connected_accounts = account_status()
+    def _is_conn(name: str) -> bool:
+        return bool(connected_accounts.get(name, {}).get("connected"))
+
+    if req.include_live or any(_is_conn(p) for p in ("bluesky", "mastodon", "x", "threads", "facebook", "instagram")):
+        named_tasks = []
+        if Platform.BLUESKY in allowed_platforms and (req.include_live or _is_conn("bluesky")):
+            named_tasks.append(("bluesky", fetch_bluesky_posts_with_status(req.query)))
+        if Platform.MASTODON in allowed_platforms and (req.include_live or _is_conn("mastodon")):
+            named_tasks.append(("mastodon", fetch_mastodon_posts_with_status(req.query)))
+        if Platform.REDDIT in allowed_platforms and req.include_live:
+            named_tasks.append(("reddit", fetch_reddit_posts_with_status(req.query)))
+        if Platform.RSS in allowed_platforms and req.include_live:
+            named_tasks.append(("rss", fetch_rss_posts_with_status()))
+        if Platform.THREADS in allowed_platforms and (req.include_live or _is_conn("threads")):
+            named_tasks.append(("threads", fetch_threads_posts_with_status(req.ai_config)))
+        if Platform.FACEBOOK in allowed_platforms and (req.include_live or _is_conn("facebook")):
+            named_tasks.append(("facebook", fetch_facebook_posts_with_status(req.ai_config)))
+        if Platform.INSTAGRAM in allowed_platforms and (req.include_live or _is_conn("instagram")):
+            named_tasks.append(("instagram", fetch_instagram_posts_with_status(req.ai_config)))
+        if Platform.X in allowed_platforms and (req.include_live or _is_conn("x")):
+            named_tasks.append(("x", fetch_x_posts_with_status(req.query)))
+        if named_tasks:
+            live_batches = await asyncio.gather(*(coro for _, coro in named_tasks), return_exceptions=True)
+            for (name, _), outcome in zip(named_tasks, live_batches):
+                if isinstance(outcome, tuple) and len(outcome) == 2:
+                    batch, status_info = outcome
+                    ingested.extend(batch)
+                    connector_status[name] = status_info
+                elif isinstance(outcome, Exception):
+                    connector_status[name] = {"status": "error", "detail": str(outcome), "count": 0}
+
+    # Optional query keyword filter across ingested items if demo/custom items present
+    if req.query.strip():
+        q_terms = [t.lower() for t in req.query.strip().split() if len(t) > 1]
+        if q_terms:
+            filtered_query = [
+                p
+                for p in ingested
+                if any(term in p.text.lower() or term in p.author.lower() for term in q_terms)
+            ]
+            # Keep query matches if any found; otherwise keep all if live search already matched upstream
+            if filtered_query:
+                ingested = filtered_query
+
+    total_ingested = len(ingested)
+
+    # Step 2: Original Content Extraction & Deduplication
+    clusters, suppressed_duplicates = deduplicate_posts(ingested)
+
+    # Corroboration index across canonical URLs and platform diversity
+    url_corroboration: Counter = Counter()
+    for cl in clusters:
+        for u in cl.canonical_urls:
+            url_corroboration[u] += 1
+
+    # Step 3: Noise Filtering
+    clean_clusters = []
+    filtered_noise: List[SuppressedItem] = []
+    noise_evals = {}
+
+    for cl in clusters:
+        post = cl.canonical_post
+        eval_res = evaluate_noise(post, cl.canonical_text, strictness=req.strictness)
+        if eval_res.is_noise:
+            filtered_noise.append(
+                SuppressedItem(
+                    id=post.id,
+                    platform=post.platform,
+                    author=post.author,
+                    url=post.url,
+                    text=post.text,
+                    reason=eval_res.reason,
+                    category="noise",
+                    noise_flags=eval_res.flags,
+                    signal_score=eval_res.signal_score,
+                )
+            )
+        else:
+            clean_clusters.append(cl)
+            noise_evals[post.id] = eval_res
+
+    # Step 3.5: Sleep already-viewed posts whose natural-log sleep window hasn't expired
+    views_map = list_post_views()
+    now_utc = datetime.now(timezone.utc)
+    awake_clusters = []
+    sleeping_posts: List[SleepingItem] = []
+
+    for cl in clean_clusters:
+        post = cl.canonical_post
+        view_info = views_map.get(post.id)
+        if view_info and view_info.get("sleep_until"):
+            try:
+                sleep_dt = datetime.fromisoformat(str(view_info["sleep_until"]).replace("Z", "+00:00"))
+                remaining = int((sleep_dt - now_utc).total_seconds())
+                if remaining > 0:
+                    sleeping_posts.append(
+                        SleepingItem(
+                            id=post.id,
+                            platform=post.platform,
+                            author=post.author,
+                            url=post.url,
+                            text=cl.canonical_text,
+                            view_sessions=int(view_info["view_sessions"]),
+                            sleep_seconds=int(view_info["sleep_seconds"]),
+                            sleep_until=str(view_info["sleep_until"]),
+                            remaining_seconds=remaining,
+                        )
+                    )
+                    continue
+            except Exception:
+                pass
+        awake_clusters.append(cl)
+
+    # Step 4 & 5: Fact Scoring + Native Translation concurrently for retained awake original posts
+    translation_engines = set()
+    fact_engines = set()
+    bookmarked_ids = set(list_bookmarks())
+    followed_handles = set(list_followed())
+    endorsements_map = list_endorsements()
+    notes_map = list_community_notes()
+
+    async def _enrich_cluster(cl) -> ProcessedPost | None:
+        post = cl.canonical_post
+        corrob = sum(max(0, url_corroboration[u] - 1) for u in cl.canonical_urls)
+        score, tier, summary, claims, breakdown = score_factuality_deterministic(
+            post=post,
+            canonical_text=cl.canonical_text,
+            canonical_urls=cl.canonical_urls,
+            corroboration_count=corrob,
+        )
+        fact_engine = "verity-heuristic-v1"
+
+        llm_refined = await refine_fact_score_with_llm(
+            text=cl.canonical_text,
+            base_score=score,
+            base_claims=claims,
+            ai_config=req.ai_config,
+        )
+        if llm_refined is not None:
+            score, summary, claims, fact_engine = llm_refined
+            tier = finalize_tier(score)
+
+        if score < req.min_fact_score:
+            return None
+
+        translated_text, detected_lang, is_translated, tr_engine = await translate_text(
+            text=cl.canonical_text,
+            target_language=req.target_language,
+            source_language=post.language,
+            ai_config=req.ai_config,
+        )
+
+        if not is_translated:
+            translated_text = post.text
+
+        fact_engines.add(fact_engine)
+        translation_engines.add(tr_engine)
+        ne = noise_evals[post.id]
+        normalized_media_type, normalized_media = normalize_media(post)
+
+        raw_notes = notes_map.get(post.id, [])
+        community_notes = [CommunityNote(**n) for n in raw_notes]
+        view_info = views_map.get(post.id, {})
+
+        return ProcessedPost(
+            id=post.id,
+            platform=post.platform,
+            author=post.author,
+            author_handle=post.author_handle,
+            url=post.url,
+            created_at=post.created_at,
+            original_text=post.text,
+            canonical_text=cl.canonical_text,
+            detected_language=detected_lang,
+            target_language=req.target_language,
+            translated_text=translated_text,
+            is_translated=is_translated,
+            translation_engine=tr_engine,
+            originality_status="original",
+            duplicate_count=cl.duplicate_count,
+            suppressed_platforms=sorted(cl.suppressed_platforms),
+            suppressed_reasons=cl.suppressed_reasons,
+            signal_score=ne.signal_score,
+            noise_flags=ne.flags,
+            fact_score=score,
+            fact_tier=tier,
+            fact_engine=fact_engine,
+            fact_summary=summary,
+            claims=claims,
+            fact_breakdown=breakdown,
+            external_urls=cl.canonical_urls,
+            engagement={
+                "likes": post.likes,
+                "reposts": post.reposts,
+                "replies": post.replies,
+                "views": post.views or max(post.likes * 8 + post.reposts * 18, post.author_followers),
+            },
+            media_type=normalized_media_type,
+            media=normalized_media,
+            bookmarked=post.id in bookmarked_ids,
+            followed_author=(post.author_handle in followed_handles),
+            endorsements=endorsements_map.get(post.id, 0),
+            view_sessions=int(view_info.get("view_sessions", 0) or 0),
+            community_notes=community_notes,
+        )
+
+    enriched_raw = await asyncio.gather(*[_enrich_cluster(cl) for cl in awake_clusters])
+    original_posts = [p for p in enriched_raw if p is not None]
+    now_dt = datetime.now(timezone.utc)
+
+    def _post_sort_key(p: ProcessedPost) -> tuple[float, int, int]:
+        recency = 0.0
+        try:
+            dt = datetime.fromisoformat(str(p.created_at).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            age_hours = max(0.0, (now_dt - dt).total_seconds() / 3600.0)
+            recency = max(0.0, 90.0 - age_hours * 4.0)
+        except Exception:
+            recency = 0.0
+        return (recency + p.fact_score * 0.65, p.fact_score, p.signal_score)
+
+    original_posts.sort(key=_post_sort_key, reverse=True)
+
+    # Anti-bot trending topics extracted solely from deduplicated, non-noise originals
+    topic_stop = {
+        "about", "after", "again", "against", "available", "because", "before", "being",
+        "between", "confirms", "could", "during", "first", "found", "from", "https",
+        "independent", "million", "newly", "official", "published", "report", "research",
+        "share", "showing", "their", "there", "these", "through", "using", "where",
+        "which", "while", "without", "would",
+    }
+    topic_counts: Counter = Counter()
+    topic_scores: Dict[str, List[int]] = {}
+    for op in original_posts:
+        words = set(re.findall(r"\b[A-Za-z][A-Za-z0-9-]{4,}\b", op.translated_text or op.canonical_text))
+        for w in words:
+            lw = w.lower()
+            if lw in topic_stop or lw.startswith("http"):
+                continue
+            topic_counts[w.capitalize() if w.islower() else w] += 1
+            topic_scores.setdefault(w.capitalize() if w.islower() else w, []).append(op.fact_score)
+
+    trending_topics = [
+        TrendingTopic(
+            topic=topic,
+            post_count=cnt,
+            avg_fact_score=round(sum(topic_scores[topic]) / len(topic_scores[topic])),
+        )
+        for topic, cnt in topic_counts.most_common(6)
+    ]
+
+    avg_fact = (
+        round(sum(p.fact_score for p in original_posts) / len(original_posts), 1)
+        if original_posts
+        else 0.0
+    )
+    translated_count = sum(1 for p in original_posts if p.is_translated)
+    platforms_rep = sorted({p.platform.value for p in original_posts})
+
+    stats = PipelineStats(
+        total_ingested=total_ingested,
+        original_kept=len(original_posts),
+        duplicates_removed=len(suppressed_duplicates),
+        noise_filtered=len(filtered_noise),
+        sleeping_count=len(sleeping_posts),
+        translated_count=translated_count,
+        avg_fact_score=avg_fact,
+        platforms_represented=platforms_rep,
+    )
+
+    engines_used: Dict[str, str] = {
+        "fact_scorer": ", ".join(sorted(fact_engines)) or "verity-heuristic-v1",
+        "translator": ", ".join(sorted(translation_engines)) or "native-passthrough",
+        "deduplicator": "simhash64+jaccard3+canonical-url",
+        "noise_filter": f"signal-classifier ({req.strictness.value})",
+    }
+
+    return FeedResponse(
+        original_posts=original_posts,
+        suppressed_duplicates=suppressed_duplicates,
+        filtered_noise=filtered_noise,
+        sleeping_posts=sleeping_posts,
+        stats=stats,
+        engines_used=engines_used,
+        trending_topics=trending_topics,
+        connector_status=connector_status,
+    )

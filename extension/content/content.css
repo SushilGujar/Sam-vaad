@@ -1,0 +1,68 @@
+.verity-toolbar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #f8fafc;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.verity-pill {
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.verity-pill--good {
+  background: #14532d;
+  color: #bbf7d0;
+}
+
+.verity-pill--mid {
+  background: #78350f;
+  color: #fde68a;
+}
+
+.verity-pill--bad {
+  background: #7f1d1d;
+  color: #fecaca;
+}
+
+.verity-btn {
+  border: 1px solid #475569;
+  background: #1e293b;
+  color: #e2e8f0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.verity-btn:hover {
+  border-color: #60a5fa;
+}
+
+.verity-translation-box {
+  margin-block: 6px;
+  padding: 8px 10px;
+  border-inline-start: 3px solid #60a5fa;
+  background: rgba(30, 41, 59, 0.85);
+  color: #f1f5f9;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.verity-suppressed {
+  opacity: 0.28;
+  filter: grayscale(0.8);
+  transition: opacity 0.2s ease;
+}

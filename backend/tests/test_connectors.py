@@ -1,0 +1,571 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app.main import app  # noqa: E402
+from app.schemas import AIConfig, Platform  # noqa: E402
+from app.services.connectors import (  # noqa: E402
+    _parse_xml_feed_items,
+    fetch_bluesky_posts_with_status,
+    fetch_facebook_posts_with_status,
+    fetch_instagram_posts_with_status,
+    fetch_mastodon_posts_with_status,
+    fetch_reddit_posts_with_status,
+    fetch_threads_posts_with_status,
+    fetch_x_posts_with_status,
+)
+from app.services.oauth import (  # noqa: E402
+    _PENDING,
+    account_status,
+    create_authorization,
+    ensure_fresh_access_token,
+    exchange_authorization,
+)
+from app.services.store import get_oauth_token_row, upsert_oauth_token  # noqa: E402
+
+
+class _FakeResp:
+    def __init__(self, status_code: int, json_data=None, text: str = "") -> None:
+        self.status_code = status_code
+        self._json = json_data
+        self.text = text
+
+    def json(self):
+        return self._json
+
+
+class TestConnectors(unittest.TestCase):
+    def test_oauth_provider_separation(self) -> None:
+        prev_meta = os.environ.get("META_APP_ID")
+        prev_threads = os.environ.get("THREADS_APP_ID")
+        try:
+            os.environ["META_APP_ID"] = "meta-123"
+            os.environ["THREADS_APP_ID"] = "threads-456"
+            th_url, _ = create_authorization("threads")
+            fb_url, _ = create_authorization("facebook")
+            self.assertTrue(th_url.startswith("https://threads.net/oauth/authorize"))
+            self.assertIn("threads_basic", th_url)
+            self.assertTrue(fb_url.startswith("https://www.facebook.com/v21.0/dialog/oauth"))
+            self.assertNotIn("threads_basic", fb_url)
+            self.assertNotIn("instagram_basic", fb_url)
+        finally:
+            if prev_meta is None:
+                os.environ.pop("META_APP_ID", None)
+            else:
+                os.environ["META_APP_ID"] = prev_meta
+            if prev_threads is None:
+                os.environ.pop("THREADS_APP_ID", None)
+            else:
+                os.environ["THREADS_APP_ID"] = prev_threads
+
+    def test_threads_facebook_instagram_use_meta_token_and_report_needs_auth(self) -> None:
+        posts_no_auth, status_no_auth = asyncio.run(fetch_threads_posts_with_status(None))
+        self.assertEqual(posts_no_auth, [])
+        self.assertEqual(status_no_auth["status"], "needs_auth")
+
+        async def fake_get(self, url, params=None, headers=None):
+            if "graph.threads.net" in url:
+                return _FakeResp(200, {
+                    "data": [{
+                        "id": "t1",
+                        "text": "Threads original research post https://arxiv.org/abs/2601.0001",
+                        "username": "lab_threads",
+                        "permalink": "https://threads.net/@lab_threads/post/t1",
+                        "media_type": "IMAGE",
+                        "media_url": "https://example.com/chart.png",
+                        "is_quote_post": False,
+                    }]
+                })
+            if "graph.facebook.com/v21.0/me/posts" in url:
+                return _FakeResp(200, {
+                    "data": [{
+                        "id": "fb1",
+                        "message": "Meta Graph FB verified update https://europa.eu/data",
+                        "permalink_url": "https://facebook.com/post/fb1",
+                    }]
+                })
+            if "graph.facebook.com/v21.0/me/accounts" in url:
+                return _FakeResp(200, {"data": [{"instagram_business_account": {"id": "ig99", "username": "ig_science"}}]})
+            if "graph.facebook.com/v21.0/ig99/media" in url:
+                return _FakeResp(200, {
+                    "data": [{
+                        "id": "igm1",
+                        "caption": "Instagram spectroscopy result",
+                        "media_type": "IMAGE",
+                        "media_url": "https://example.com/ig.jpg",
+                        "permalink": "https://instagram.com/p/igm1/",
+                    }]
+                })
+            return _FakeResp(404, {})
+
+        cfg = AIConfig(meta_access_token="meta-tok-xyz")
+        with patch.object(httpx.AsyncClient, "get", fake_get):
+            th_posts, th_st = asyncio.run(fetch_threads_posts_with_status(cfg))
+            fb_posts, fb_st = asyncio.run(fetch_facebook_posts_with_status(cfg))
+            ig_posts, ig_st = asyncio.run(fetch_instagram_posts_with_status(cfg))
+
+        self.assertEqual(th_st["status"], "ok")
+        self.assertEqual(len(th_posts), 1)
+        self.assertEqual(th_posts[0].media_type, "image")
+        self.assertEqual(fb_st["status"], "ok")
+        self.assertEqual(fb_posts[0].platform, Platform.FACEBOOK)
+        self.assertEqual(ig_st["status"], "ok")
+        self.assertEqual(ig_posts[0].author_handle, "@ig_science")
+
+    def test_reddit_json_and_atom_fallback_on_429(self) -> None:
+        # 1. JSON mode extracts likes, replies, crosspost flag, and unescapes HTML
+        async def fake_json_get(self, url, params=None, headers=None):
+            return _FakeResp(200, {
+                "data": {
+                    "children": [{
+                        "data": {
+                            "id": "abc123",
+                            "title": "Fusion &amp; Grid Study 2026",
+                            "selftext": "Measured 19.2% gain.",
+                            "author": "physicist",
+                            "permalink": "/r/science/comments/abc123",
+                            "url_overridden_by_dest": "https://nature.com/articles/fusion2026",
+                            "score": 410,
+                            "num_comments": 55,
+                            "crosspost_parent_list": [{"id": "parent1"}],
+                        }
+                    }]
+                }
+            })
+
+        with patch.object(httpx.AsyncClient, "get", fake_json_get):
+            posts, st = asyncio.run(fetch_reddit_posts_with_status("fusion"))
+        self.assertEqual(st["mode"], "json")
+        self.assertEqual(posts[0].likes, 410)
+        self.assertEqual(posts[0].replies, 55)
+        self.assertTrue(posts[0].is_repost)
+        self.assertIn("Fusion & Grid Study 2026", posts[0].text)
+
+        # 2. 429 on JSON seamlessly falls back to Reddit Atom RSS
+        atom_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <title>Open Battery Benchmark 2026</title>
+            <link href="https://www.reddit.com/r/science/comments/xyz"/>
+            <author><name>/u/chem_eng</name></author>
+            <content type="html">&lt;a href="https://github.com/open-battery"&gt;repo&lt;/a&gt; Full benchmark data</content>
+          </entry>
+        </feed>"""
+
+        async def fake_429_then_atom(self, url, params=None, headers=None):
+            if ".json" in url:
+                return _FakeResp(429, {})
+            return _FakeResp(200, text=atom_xml)
+
+        with patch.object(httpx.AsyncClient, "get", fake_429_then_atom):
+            fb_posts, fb_st = asyncio.run(fetch_reddit_posts_with_status("battery"))
+        self.assertEqual(fb_st["mode"], "atom-fallback")
+        self.assertEqual(len(fb_posts), 1)
+        self.assertIn("https://github.com/open-battery", fb_posts[0].external_urls)
+
+    def test_bluesky_facets_and_mastodon_reblog_attribution(self) -> None:
+        async def fake_bsky_get(self, url, params=None, headers=None):
+            return _FakeResp(200, {
+                "feed": [{
+                    "post": {
+                        "uri": "at://did:plc:123/app.bsky.feed.post/p9",
+                        "author": {"handle": "alice.bsky.social", "displayName": "Alice"},
+                        "record": {
+                            "text": "New paper at arxiv.org/abs/2612...",
+                            "facets": [{"features": [{"uri": "https://arxiv.org/abs/2612.99999"}]}],
+                        },
+                        "likeCount": 42,
+                    },
+                    "reason": {"$type": "app.bsky.feed.defs#reasonRepost"},
+                }]
+            })
+
+        with patch.object(httpx.AsyncClient, "get", fake_bsky_get):
+            b_posts, b_st = asyncio.run(fetch_bluesky_posts_with_status(""))
+        self.assertEqual(b_st["status"], "ok")
+        self.assertTrue(b_posts[0].is_repost)
+        self.assertIn("https://arxiv.org/abs/2612.99999", b_posts[0].external_urls)
+
+        async def fake_masto_get(self, url, params=None, headers=None):
+            return _FakeResp(200, [{
+                "id": "wrap-1",
+                "content": "",
+                "account": {"acct": "booster_bot"},
+                "reblog": {
+                    "id": "orig-99",
+                    "content": '<p>Calibrated sensor report <a href="https://esa.int/report">link</a></p>',
+                    "account": {"acct": "esa_official", "display_name": "ESA", "followers_count": 50000},
+                    "url": "https://mastodon.social/@esa_official/orig-99",
+                    "favourites_count": 120,
+                    "reblogs_count": 30,
+                    "replies_count": 5,
+                    "media_attachments": [{"type": "image", "url": "https://esa.int/img.png"}],
+                },
+            }])
+
+        with patch.object(httpx.AsyncClient, "get", fake_masto_get):
+            m_posts, m_st = asyncio.run(fetch_mastodon_posts_with_status("space"))
+        self.assertEqual(m_st["status"], "ok")
+        self.assertEqual(m_posts[0].author, "ESA")
+        self.assertTrue(m_posts[0].is_repost)
+        self.assertEqual(m_posts[0].reposted_from, "@booster_bot")
+        self.assertEqual(m_posts[0].media_type, "image")
+        self.assertIn("https://esa.int/report", m_posts[0].external_urls)
+
+    def test_x_connector_expands_urls_and_connectors_status_endpoint(self) -> None:
+        prev_x = os.environ.get("X_BEARER_TOKEN")
+        try:
+            os.environ["X_BEARER_TOKEN"] = "bearer-test"
+
+            async def fake_x_get(self, url, params=None, headers=None):
+                return _FakeResp(200, {
+                    "data": [{
+                        "id": "999",
+                        "text": "Benchmark released https://t.co/abc123",
+                        "author_id": "u1",
+                        "entities": {"urls": [{"expanded_url": "https://arxiv.org/abs/2612.11111"}]},
+                        "public_metrics": {"like_count": 50, "retweet_count": 10, "reply_count": 3, "impression_count": 900},
+                    }],
+                    "includes": {"users": [{"id": "u1", "name": "Research Lab", "username": "rlab", "verified": True}]},
+                })
+
+            with patch.object(httpx.AsyncClient, "get", fake_x_get):
+                x_posts, x_st = asyncio.run(fetch_x_posts_with_status(query="benchmark"))
+            self.assertEqual(x_st["status"], "ok")
+            self.assertEqual(x_posts[0].external_urls, ["https://arxiv.org/abs/2612.11111"])
+            self.assertEqual(x_posts[0].views, 900)
+
+            client = TestClient(app)
+            st_resp = client.get("/api/connectors/status")
+            self.assertEqual(st_resp.status_code, 200)
+            body = st_resp.json()
+            self.assertTrue(body["reddit"]["ready"])
+            self.assertTrue(body["x"]["ready"])
+        finally:
+            if prev_x is None:
+                os.environ.pop("X_BEARER_TOKEN", None)
+            else:
+                os.environ["X_BEARER_TOKEN"] = prev_x
+
+    def test_fast_user_auth_routes_bluesky_mastodon_token_and_popup_callback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "auth_test.db")
+            try:
+                client = TestClient(app)
+
+                # 1. Direct token connect + disconnect persisted in SQLite
+                tok_resp = client.post(
+                    "/api/oauth/threads/token",
+                    json={"access_token": "th-user-tok", "account": "@reader"},
+                )
+                self.assertEqual(tok_resp.status_code, 200)
+                self.assertTrue(tok_resp.json()["connected"])
+                self.assertTrue(tok_resp.json()["long_lived"])
+                st = client.get("/api/oauth/status").json()
+                self.assertTrue(st["threads"]["connected"])
+                self.assertTrue(st["threads"]["long_lived"])
+
+                disc = client.post("/api/oauth/threads/disconnect")
+                self.assertEqual(disc.status_code, 200)
+                self.assertNotIn("threads", client.get("/api/oauth/status").json())
+
+                # 2. Bluesky handle + app password session login + refreshSession auto-refresh
+                async def fake_post(self, url, json=None, data=None, headers=None, auth=None):
+                    if "com.atproto.server.createSession" in url:
+                        return _FakeResp(200, {"accessJwt": "jwt-123", "refreshJwt": "ref-1", "handle": "sugu.bsky.social", "did": "did:plc:abc"})
+                    if "com.atproto.server.refreshSession" in url:
+                        return _FakeResp(200, {"accessJwt": "jwt-refreshed", "refreshJwt": "ref-2"})
+                    if "api/v1/apps" in url:
+                        return _FakeResp(200, {"client_id": "cid-1", "client_secret": "csec-1"})
+                    return _FakeResp(404, {})
+
+                with patch.object(httpx.AsyncClient, "post", fake_post):
+                    bs_resp = client.post("/api/oauth/bluesky/session", json={"identifier": "@sugu.bsky.social", "app_password": "abcd"})
+                    self.assertEqual(bs_resp.status_code, 200)
+                    self.assertEqual(bs_resp.json()["account"], "@sugu.bsky.social")
+                    # Force near-expiry and verify auto-refresh secures new accessJwt
+                    upsert_oauth_token(
+                        "bluesky",
+                        access_token="jwt-123",
+                        refresh_token="ref-1",
+                        expires_at=time.time() + 60,
+                        account="@sugu.bsky.social",
+                        token_kind="auto_refresh_session",
+                    )
+                    refreshed = asyncio.run(ensure_fresh_access_token("bluesky"))
+                    self.assertEqual(refreshed, "jwt-refreshed")
+                    client.post("/api/oauth/bluesky/disconnect")
+
+                    # 3. Mastodon zero-config dynamic OAuth redirect
+                    m_resp = client.get("/api/oauth/mastodon/connect?instance=fosstodon.org", follow_redirects=False)
+                    self.assertEqual(m_resp.status_code, 302)
+                    self.assertTrue(m_resp.headers["location"].startswith("https://fosstodon.org/oauth/authorize"))
+
+                # 4. Popup callback returns postMessage HTML + /connect shows login setup form when unconfigured
+                cb = client.get("/api/oauth/x/callback?error=access_denied")
+                self.assertEqual(cb.status_code, 200)
+                self.assertIn("samvad_oauth_done", cb.text)
+
+                prev_xcid = os.environ.pop("X_CLIENT_ID", None)
+                try:
+                    setup_page = client.get("/api/oauth/x/connect")
+                    self.assertEqual(setup_page.status_code, 200)
+                    self.assertIn("Login to X", setup_page.text)
+
+                    # Verify X app-config routes to x.com/i/oauth2/authorize with exact redirect_uri
+                    x_cfg_resp = client.post(
+                        "/api/oauth/x/app-config",
+                        data={
+                            "client_id": "xcid-99",
+                            "client_secret": "xsec-99",
+                            "redirect_uri": "https://localhost:8000/api/oauth/x/callback",
+                        },
+                        follow_redirects=False,
+                    )
+                    self.assertEqual(x_cfg_resp.status_code, 302)
+                    self.assertTrue(x_cfg_resp.headers["location"].startswith("https://x.com/i/oauth2/authorize"))
+                    self.assertIn("localhost%3A8000", x_cfg_resp.headers["location"])
+                finally:
+                    if prev_xcid is not None:
+                        os.environ["X_CLIENT_ID"] = prev_xcid
+
+                # 5. Chrome Extension zero-OAuth tab sync endpoint
+                ing_resp = client.post(
+                    "/api/feed/ingest",
+                    json={
+                        "posts": [
+                            {
+                                "id": "sync-x-1",
+                                "platform": "x",
+                                "author": "X Author",
+                                "author_handle": "@xauthor",
+                                "text": "Synced directly from logged-in X tab with primary source https://arxiv.org/abs/2612.22222",
+                                "external_urls": ["https://arxiv.org/abs/2612.22222"],
+                            }
+                        ]
+                    },
+                )
+                self.assertEqual(ing_resp.status_code, 200)
+                self.assertEqual(ing_resp.json()["ingested"], 1)
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
+    def test_meta_and_threads_exchange_upgrade_to_60_day_long_lived_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            prev_mid = os.environ.get("META_APP_ID")
+            prev_msec = os.environ.get("META_APP_SECRET")
+            prev_tid = os.environ.get("THREADS_APP_ID")
+            prev_tsec = os.environ.get("THREADS_APP_SECRET")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "ll_test.db")
+            os.environ["META_APP_ID"] = "m-id"
+            os.environ["META_APP_SECRET"] = "m-sec"
+            os.environ["THREADS_APP_ID"] = "t-id"
+            os.environ["THREADS_APP_SECRET"] = "t-sec"
+            try:
+                async def fake_post(self, url, data=None, json=None, headers=None, auth=None):
+                    if "graph.threads.net/oauth/access_token" in url:
+                        return _FakeResp(200, {"access_token": "th-short-1h", "expires_in": 3600})
+                    return _FakeResp(404, {})
+
+                async def fake_get(self, url, params=None, headers=None):
+                    if "graph.threads.net/access_token" in url and (params or {}).get("grant_type") == "th_exchange_token":
+                        return _FakeResp(200, {"access_token": "th-long-60d", "expires_in": 5184000})
+                    if "graph.threads.net/v1.0/me" in url:
+                        return _FakeResp(200, {"id": "1", "username": "sugu_threads"})
+                    if "graph.facebook.com/v21.0/oauth/access_token" in url:
+                        if (params or {}).get("grant_type") == "fb_exchange_token":
+                            return _FakeResp(200, {"access_token": "fb-long-60d", "expires_in": 5184000})
+                        return _FakeResp(200, {"access_token": "fb-short-1h", "expires_in": 3600})
+                    if "graph.facebook.com/v21.0/me" in url:
+                        return _FakeResp(200, {"id": "2", "name": "Sugu Meta"})
+                    return _FakeResp(404, {})
+
+                with patch.object(httpx.AsyncClient, "post", fake_post), patch.object(httpx.AsyncClient, "get", fake_get):
+                    _PENDING["st-th"] = {"provider": "threads", "expires": str(time.time() + 600)}
+                    acct_th = asyncio.run(exchange_authorization("threads", "code-1", "st-th"))
+                    self.assertEqual(acct_th, "sugu_threads")
+                    th_row = get_oauth_token_row("threads")
+                    self.assertIsNotNone(th_row)
+                    self.assertEqual(th_row["access_token"], "th-long-60d")
+                    self.assertEqual(th_row["token_kind"], "long_lived_60d")
+
+                    _PENDING["st-fb"] = {"provider": "meta", "expires": str(time.time() + 600)}
+                    acct_fb = asyncio.run(exchange_authorization("meta", "code-2", "st-fb"))
+                    self.assertEqual(acct_fb, "Sugu Meta")
+                    fb_row = get_oauth_token_row("facebook")
+                    ig_row = get_oauth_token_row("instagram")
+                    self.assertEqual(fb_row["access_token"], "fb-long-60d")
+                    self.assertEqual(fb_row["token_kind"], "long_lived_60d")
+                    self.assertEqual(ig_row["access_token"], "fb-long-60d")
+                    status = account_status()
+                    self.assertTrue(status["threads"]["long_lived"])
+                    self.assertTrue(status["facebook"]["long_lived"])
+            finally:
+                for k, v in [
+                    ("SAMVAD_DB_PATH", prev_db),
+                    ("META_APP_ID", prev_mid),
+                    ("META_APP_SECRET", prev_msec),
+                    ("THREADS_APP_ID", prev_tid),
+                    ("THREADS_APP_SECRET", prev_tsec),
+                ]:
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+
+    def test_connected_bluesky_and_mastodon_auto_pull_and_fallback(self) -> None:
+        from app.schemas import FeedRequest, Platform, RawPost
+        from app.services.oauth import upsert_oauth_token
+        from app.services.pipeline import process_feed
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "live_conn.db")
+            try:
+                upsert_oauth_token(
+                    "bluesky",
+                    access_token="bsky-jwt",
+                    refresh_token="bsky-refresh",
+                    expires_at=time.time() + 7200,
+                    account="@sugu.bsky.social",
+                    token_kind="auto_refresh_session",
+                )
+                upsert_oauth_token(
+                    "mastodon",
+                    access_token="masto-tok",
+                    expires_at=0.0,
+                    account="@sugu@mastodon.social",
+                    instance="mastodon.social",
+                    token_kind="non_expiring",
+                )
+
+                called_urls = []
+
+                async def fake_get(self, url, params=None, headers=None):
+                    called_urls.append(url)
+                    if "app.bsky.feed.getTimeline" in url:
+                        return _FakeResp(200, {"feed": []})
+                    if "app.bsky.feed.getFeed" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "feed": [
+                                    {
+                                        "post": {
+                                            "uri": "at://did:plc:abc/app.bsky.feed.post/111",
+                                            "author": {
+                                                "displayName": "Alice Bluesky",
+                                                "handle": "alice.bsky.social",
+                                            },
+                                            "record": {
+                                                "text": "Open climate sensor network publishes 2026 benchmark dataset for urban air quality monitoring.",
+                                                "createdAt": "2026-12-10T12:00:00Z",
+                                                "langs": ["en"],
+                                            },
+                                            "likeCount": 42,
+                                            "repostCount": 9,
+                                            "replyCount": 4,
+                                        }
+                                    }
+                                ]
+                            },
+                        )
+                    if "/api/v1/timelines/home" in url:
+                        return _FakeResp(200, [])
+                    if "/api/v1/timelines/public" in url:
+                        return _FakeResp(
+                            200,
+                            [
+                                {
+                                    "id": "masto-pub-1",
+                                    "url": "https://mastodon.social/@bob/1",
+                                    "content": "<p>PostgreSQL 18 vacuum improvements cut tail latency in half during concurrent writes.</p>",
+                                    "created_at": "2026-12-10T12:05:00Z",
+                                    "language": "en",
+                                    "favourites_count": 31,
+                                    "reblogs_count": 7,
+                                    "replies_count": 3,
+                                    "account": {
+                                        "display_name": "Bob Mastodon",
+                                        "acct": "bob@mastodon.social",
+                                        "followers_count": 1200,
+                                    },
+                                }
+                            ],
+                        )
+                    return _FakeResp(404, {})
+
+                with patch.object(httpx.AsyncClient, "get", fake_get):
+                    resp = asyncio.run(
+                        process_feed(
+                            FeedRequest(
+                                include_demo=False,
+                                include_live=False,
+                                target_language="en",
+                                min_fact_score=0,
+                            )
+                        )
+                    )
+
+                platforms = {p.platform.value for p in resp.original_posts}
+                self.assertIn("bluesky", platforms)
+                self.assertIn("mastodon", platforms)
+                self.assertEqual(resp.connector_status["bluesky"]["count"], 1)
+                self.assertEqual(resp.connector_status["mastodon"]["count"], 1)
+                self.assertTrue(any("getTimeline" in u for u in called_urls))
+                self.assertTrue(any("getFeed" in u for u in called_urls))
+                self.assertTrue(any("timelines/home" in u for u in called_urls))
+                self.assertTrue(any("timelines/public" in u for u in called_urls))
+
+                # Recent live posts must rank above older demo posts so the stream flows visibly at the top
+                from datetime import datetime, timezone
+                recent_iso = datetime.now(timezone.utc).isoformat()
+                with patch.object(httpx.AsyncClient, "get", fake_get):
+                    resp_with_demo = asyncio.run(
+                        process_feed(
+                            FeedRequest(
+                                include_demo=True,
+                                include_live=False,
+                                target_language="en",
+                                min_fact_score=0,
+                                custom_posts=[
+                                    RawPost(
+                                        id="live-now-1",
+                                        platform=Platform.BLUESKY,
+                                        author="Live Tester",
+                                        text="Real-time ocean buoy telemetry snapshot streamed just now for Pacific buoys.",
+                                        created_at=recent_iso,
+                                    )
+                                ],
+                            )
+                        )
+                    )
+                self.assertEqual(resp_with_demo.original_posts[0].id, "live-now-1")
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,1082 @@
+from __future__ import annotations
+
+import html
+import os
+import re
+import uuid
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote_plus
+
+import httpx
+from bs4 import BeautifulSoup
+
+from app.schemas import AIConfig, Platform, RawPost
+from app.services.oauth import ensure_fresh_access_token, get_access_token, get_token_record
+
+URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.I)
+
+
+def get_curated_demo_posts() -> List[RawPost]:
+    """
+    Realistic multi-platform, multilingual dataset demonstrating:
+    - Original posts across Threads, Instagram, Facebook, X, Bluesky, Mastodon, Reddit
+    - Exact reposts, tracking-URL syndications, and near-duplicate paraphrases
+    - Engagement-bait, crypto spam, and AI-slop threads
+    - High-credibility primary citations vs unverified viral claims
+    - Non-English original posts (es, fr, de, ja, zh-CN, hi) for native translation
+    """
+    return [
+        # --- Cluster 1: Original research + cross-platform duplicates ---
+        RawPost(
+            id="th-101",
+            platform=Platform.THREADS,
+            author="Dr. Elena Vance",
+            author_handle="@evance_climate",
+            author_followers=64200,
+            author_verified=True,
+            text=(
+                "Nuevo informe del Observatorio Europeo del Clima: la generación solar superó el 28.4% "
+                "de la demanda eléctrica regional durante el segundo trimestre de 2026. "
+                "Datos auditados y abiertos disponibles en https://europa.eu/energy/q2-2026-solar"
+            ),
+            url="https://www.threads.net/@evance_climate/post/th101",
+            created_at="2026-12-04T09:10:00Z",
+            language="es",
+            external_urls=["https://europa.eu/energy/q2-2026-solar"],
+            media_type="image",
+            metadata={"media": [{"type": "image", "url": "https://images.unsplash.com/photo-1509395176047-4a66953fd231?auto=format&fit=crop&w=1200&q=82", "alt": "Solar panels generating renewable energy"}]},
+            likes=1420,
+            reposts=312,
+            replies=84,
+        ),
+        RawPost(
+            id="x-102",
+            platform=Platform.X,
+            author="Daily Green Wire",
+            author_handle="@dailygreenwire",
+            author_followers=18000,
+            text=(
+                "RT @evance_climate: Nuevo informe del Observatorio Europeo del Clima: la generación solar superó el 28.4% "
+                "de la demanda eléctrica regional durante el segundo trimestre de 2026. "
+                "https://europa.eu/energy/q2-2026-solar?utm_source=twitter&utm_campaign=syndicate"
+            ),
+            url="https://x.com/dailygreenwire/status/102",
+            created_at="2026-12-04T09:35:00Z",
+            language="es",
+            is_repost=True,
+            reposted_from="@evance_climate",
+            external_urls=["https://europa.eu/energy/q2-2026-solar?utm_source=twitter&utm_campaign=syndicate"],
+            likes=210,
+            reposts=44,
+        ),
+        RawPost(
+            id="fb-103",
+            platform=Platform.FACEBOOK,
+            author="Solar News Hub",
+            author_handle="SolarNewsHub",
+            author_followers=9200,
+            text=(
+                "Reposted from @evance_climate - Nuevo informe del Observatorio Europeo del Clima: "
+                "la generación solar superó el 28.4% de la demanda eléctrica regional durante el segundo trimestre de 2026. "
+                "https://europa.eu/energy/q2-2026-solar?fbclid=IwAR12345"
+            ),
+            url="https://www.facebook.com/SolarNewsHub/posts/103",
+            created_at="2026-12-04T10:02:00Z",
+            language="es",
+            is_repost=True,
+            external_urls=["https://europa.eu/energy/q2-2026-solar?fbclid=IwAR12345"],
+            likes=95,
+            reposts=19,
+        ),
+        # --- Cluster 2: French ESA telemetry + independent Bluesky corroboration ---
+        RawPost(
+            id="ms-201",
+            platform=Platform.MASTODON,
+            author="Observatoire Spatial",
+            author_handle="@obs_spatial@mastodon.social",
+            author_followers=41500,
+            author_verified=True,
+            text=(
+                "L'Agence spatiale européenne publie les premières mesures calibrées du télescope Euclid, "
+                "montrant une cartographie détaillée de 14 millions de galaxies lointaines. "
+                "Données publiques: https://www.esa.int/Science_Exploration/Space_Science/Euclid"
+            ),
+            url="https://mastodon.social/@obs_spatial/201",
+            created_at="2026-12-04T10:15:00Z",
+            language="fr",
+            external_urls=["https://www.esa.int/Science_Exploration/Space_Science/Euclid"],
+            likes=890,
+            reposts=245,
+            replies=42,
+        ),
+        RawPost(
+            id="bs-202",
+            platform=Platform.BLUESKY,
+            author="Astrophysics Digest",
+            author_handle="@astrodigest.bsky.social",
+            author_followers=27800,
+            author_verified=True,
+            text=(
+                "Independent verification from the Euclid Consortium archive confirms calibrated wide-field "
+                "spectroscopy covering 14 million distant galaxies with sub-arcsecond alignment. "
+                "Archive DOI 10.5270/esa-euclid-2026 at https://www.esa.int/Science_Exploration/Space_Science/Euclid"
+            ),
+            url="https://bsky.app/profile/astrodigest.bsky.social/post/202",
+            created_at="2026-12-04T11:05:00Z",
+            language="en",
+            external_urls=["https://www.esa.int/Science_Exploration/Space_Science/Euclid"],
+            likes=640,
+            reposts=170,
+            replies=31,
+        ),
+        # --- Cluster 3: Japanese NII research + Reddit near-duplicate paraphrase ---
+        RawPost(
+            id="bs-301",
+            platform=Platform.BLUESKY,
+            author="Kenji Takahashi",
+            author_handle="@ktakahashi.bsky.social",
+            author_followers=19400,
+            author_verified=True,
+            text=(
+                "国立情報学研究所の最新研究によると、新しいオープンソースの圧縮アルゴリズムにより、"
+                "データ転送帯域幅が42.5%削減されました。論文とベンチマークを公開: https://arxiv.org/abs/2612.01492"
+            ),
+            url="https://bsky.app/profile/ktakahashi.bsky.social/post/301",
+            created_at="2026-12-04T08:40:00Z",
+            language="ja",
+            external_urls=["https://arxiv.org/abs/2612.01492"],
+            likes=530,
+            reposts=140,
+            replies=29,
+        ),
+        RawPost(
+            id="rd-302",
+            platform=Platform.REDDIT,
+            author="u/net_systems",
+            author_handle="u/net_systems",
+            author_followers=3200,
+            text=(
+                "National Institute of Informatics open-source compression benchmark achieves 42.5% bandwidth reduction "
+                "in distributed telemetry tests without increasing CPU tail latency. Paper: https://arxiv.org/abs/2612.01492?ref=reddit"
+            ),
+            url="https://www.reddit.com/r/compsci/comments/302",
+            created_at="2026-12-04T11:20:00Z",
+            language="en",
+            external_urls=["https://arxiv.org/abs/2612.01492?ref=reddit"],
+            likes=412,
+            reposts=38,
+            replies=67,
+        ),
+        # --- Cluster 4: Chinese battery benchmark (original) ---
+        RawPost(
+            id="ig-401",
+            platform=Platform.INSTAGRAM,
+            author="Materials Lab Weekly",
+            author_handle="@materialslab.weekly",
+            author_followers=33000,
+            author_verified=True,
+            text=(
+                "根据最新发布的开源基准测试，新型电池电解液配方在 1200 次循环后仍保持 94.2% 以上的容量。"
+                "完整实验数据已在 https://github.com/open-battery-bench/2026-electrolyte 公开"
+            ),
+            url="https://www.instagram.com/p/ig401/",
+            created_at="2026-12-04T12:00:00Z",
+            language="zh-CN",
+            external_urls=["https://github.com/open-battery-bench/2026-electrolyte"],
+            media_type="image",
+            metadata={"media": [{"type": "image", "url": "https://images.unsplash.com/photo-1593941707882-a5bba14938c7?auto=format&fit=crop&w=1200&q=82", "alt": "Battery research and laboratory equipment"}]},
+            likes=760,
+            reposts=88,
+            replies=24,
+        ),
+        # --- Cluster 5: German industrial emissions report + exact duplicate ---
+        RawPost(
+            id="ms-501",
+            platform=Platform.MASTODON,
+            author="UmweltDaten DE",
+            author_handle="@umweltdaten@mastodon.social",
+            author_followers=14200,
+            text=(
+                "Neue Messdaten der Bundesnetzagentur zeigen einen Rückgang der Industrieemissionen um 11.8% "
+                "im Jahresvergleich 2026. Vollständiger Datensatz: https://www.bundesnetzagentur.de/data-2026"
+            ),
+            url="https://mastodon.social/@umweltdaten/501",
+            created_at="2026-12-04T12:15:00Z",
+            language="de",
+            external_urls=["https://www.bundesnetzagentur.de/data-2026"],
+            likes=340,
+            reposts=92,
+            replies=19,
+        ),
+        RawPost(
+            id="th-502",
+            platform=Platform.THREADS,
+            author="EU Eco Mirror",
+            author_handle="@euecomirror",
+            author_followers=2100,
+            text=(
+                "Neue Messdaten der Bundesnetzagentur zeigen einen Rückgang der Industrieemissionen um 11.8% "
+                "im Jahresvergleich 2026. Vollständiger Datensatz: https://www.bundesnetzagentur.de/data-2026?igshid=abc999"
+            ),
+            url="https://www.threads.net/@euecomirror/post/th502",
+            created_at="2026-12-04T12:40:00Z",
+            language="de",
+            external_urls=["https://www.bundesnetzagentur.de/data-2026?igshid=abc999"],
+            likes=41,
+            reposts=8,
+        ),
+        # --- Cluster 6: Hindi ISRO announcement (original) ---
+        RawPost(
+            id="x-601",
+            platform=Platform.X,
+            author="Vigyan Samachar",
+            author_handle="@vigyansamachar",
+            author_followers=88000,
+            author_verified=True,
+            text=(
+                "भारतीय अंतरिक्ष अनुसंधान संगठन ने घोषणा की है कि नया पृथ्वी अवलोकन उपग्रह "
+                "सफलतापूर्वक कक्षा में स्थापित हो गया है। आधिकारिक रिपोर्ट: https://www.isro.gov.in/eos-2026-mission"
+            ),
+            url="https://x.com/vigyansamachar/status/601",
+            created_at="2026-12-04T13:00:00Z",
+            language="hi",
+            external_urls=["https://www.isro.gov.in/eos-2026-mission"],
+            likes=2310,
+            reposts=510,
+            replies=112,
+        ),
+        # --- Cluster 7: Unverified sensational rumor (kept by noise filter if substantive, flagged low fact score!) ---
+        RawPost(
+            id="fb-701",
+            platform=Platform.FACEBOOK,
+            author="Insider Alerts Network",
+            author_handle="InsiderAlertsNet",
+            author_followers=4100,
+            text=(
+                "100% PROVEN: Secretly confirmed internal memo reveals every smartphone battery loses 60% capacity "
+                "after midnight updates and they don't want you to know. Share before deleted."
+            ),
+            url="https://www.facebook.com/InsiderAlertsNet/posts/701",
+            created_at="2026-12-04T13:15:00Z",
+            language="en",
+            likes=180,
+            reposts=95,
+        ),
+        # --- Noise / Spam / Engagement-Bait items (filtered out by noise filter) ---
+        RawPost(
+            id="x-801",
+            platform=Platform.X,
+            author="GrowthGuruAI",
+            author_handle="@growthguru_ai",
+            author_followers=12400,
+            text=(
+                "99% of people miss this! Here's a mega thread 🧵 Let's dive in 👇 "
+                "Like & RT if you agree and comment 'GUIDE' below for free access! #AI #Productivity #Tech #Growth #Hacks #Viral"
+            ),
+            url="https://x.com/growthguru_ai/status/801",
+            created_at="2026-12-04T13:20:00Z",
+            language="en",
+            likes=320,
+            reposts=80,
+        ),
+        RawPost(
+            id="ig-802",
+            platform=Platform.INSTAGRAM,
+            author="AlphaCoin Drops",
+            author_handle="@alphacoindrops",
+            author_followers=900,
+            text=(
+                "AIRDROP LIVE 🚀🔥 Claim your $NOVA 100x gem before presale ending! "
+                "DM me 'CLAIM' or link in bio for free passive income hack!! #crypto #airdrop #100x #gem #web3 #promo"
+            ),
+            url="https://www.instagram.com/p/ig802/",
+            created_at="2026-12-04T13:25:00Z",
+            language="en",
+            likes=14,
+            reposts=2,
+        ),
+        RawPost(
+            id="th-803",
+            platform=Platform.THREADS,
+            author="Daily Vibe",
+            author_handle="@dailyvibe",
+            author_followers=600,
+            text="🔥🔥💯👇👇👇",
+            url="https://www.threads.net/@dailyvibe/post/803",
+            created_at="2026-12-04T13:30:00Z",
+            language="en",
+            likes=11,
+        ),
+    ]
+
+
+def _extract_bsky_facet_urls(record: Dict[str, Any]) -> List[str]:
+    urls: List[str] = []
+    for facet in record.get("facets") or []:
+        for feat in facet.get("features") or []:
+            uri = feat.get("uri")
+            if uri and isinstance(uri, str) and uri not in urls:
+                urls.append(uri)
+    return urls
+
+
+def _extract_bsky_media(embed: Dict[str, Any]) -> List[Dict[str, Any]]:
+    media: List[Dict[str, Any]] = []
+    images = embed.get("images") or (embed.get("media") or {}).get("images") or []
+    for image in images:
+        u = image.get("fullsize") or image.get("thumb") or ""
+        if u:
+            media.append({
+                "type": "image",
+                "url": u,
+                "thumbnail": image.get("thumb"),
+                "alt": image.get("alt") or "",
+            })
+    return media
+
+
+async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
+    q = query.strip()
+    token = await ensure_fresh_access_token("bluesky")
+    headers = {"Accept": "application/json", "User-Agent": "Samvad/1.0"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
+            merged_entries: List[Tuple[Dict[str, Any], bool]] = []
+            seen_uris: set[str] = set()
+            resp = None
+
+            def _add_bsky(items: List[Dict[str, Any]], from_feed_view: bool) -> None:
+                for entry in items:
+                    post_obj = entry.get("post", entry) if from_feed_view else entry
+                    uri = str(post_obj.get("uri") or "")
+                    if uri and uri in seen_uris:
+                        continue
+                    if uri:
+                        seen_uris.add(uri)
+                    merged_entries.append((entry, from_feed_view))
+
+            if token and not q:
+                resp = await client.get(
+                    "https://bsky.social/xrpc/app.bsky.feed.getTimeline",
+                    params={"limit": limit},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if resp.status_code == 200:
+                    _add_bsky(resp.json().get("feed", []), True)
+
+            if len(merged_entries) < limit:
+                if q:
+                    resp = await client.get(
+                        "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts",
+                        params={"q": q, "limit": limit, "sort": "latest"},
+                    )
+                    if resp.status_code == 200:
+                        _add_bsky(resp.json().get("posts", []), False)
+                else:
+                    resp = await client.get(
+                        "https://public.api.bsky.app/xrpc/app.bsky.feed.getFeed",
+                        params={
+                            "feed": "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot",
+                            "limit": limit,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        _add_bsky(resp.json().get("feed", []), True)
+                    if len(merged_entries) < limit:
+                        search_resp = await client.get(
+                            "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts",
+                            params={"q": "science OR technology OR ai", "limit": limit, "sort": "latest"},
+                        )
+                        if search_resp.status_code == 200:
+                            resp = search_resp
+                            _add_bsky(search_resp.json().get("posts", []), False)
+
+            if not merged_entries and (resp is None or resp.status_code != 200):
+                code = resp.status_code if resp is not None else "unknown"
+                return [], {"status": "error", "detail": f"HTTP {code}", "count": 0}
+
+            results: List[RawPost] = []
+            for entry, is_feed_view in merged_entries[:limit]:
+                item = entry.get("post", entry) if is_feed_view else entry
+                reason = entry.get("reason") or {} if is_feed_view else {}
+                is_repost = reason.get("$type") == "app.bsky.feed.defs#reasonRepost"
+                record = item.get("record", {})
+                author = item.get("author", {})
+                text = (record.get("text") or "").strip()
+                if not text:
+                    continue
+
+                embed = item.get("embed") or {}
+                bsky_media = _extract_bsky_media(embed)
+                ext_urls = _extract_bsky_facet_urls(record)
+                ext_card = (embed.get("external") or {}).get("uri")
+                if ext_card and ext_card not in ext_urls:
+                    ext_urls.append(ext_card)
+                for u in URL_RE.findall(text):
+                    if u not in ext_urls:
+                        ext_urls.append(u)
+
+                handle = author.get("handle", "bsky.user")
+                uri = item.get("uri", "")
+                rkey = uri.split("/")[-1] if uri else uuid.uuid4().hex[:8]
+                results.append(
+                    RawPost(
+                        id=f"bsky-{rkey}",
+                        platform=Platform.BLUESKY,
+                        author=author.get("displayName") or handle,
+                        author_handle=f"@{handle}",
+                        url=f"https://bsky.app/profile/{handle}/post/{rkey}",
+                        created_at=record.get("createdAt") or datetime.now(timezone.utc).isoformat(),
+                        text=text,
+                        is_repost=is_repost,
+                        external_urls=ext_urls,
+                        media_type="image" if bsky_media else "text",
+                        metadata={"media": bsky_media} if bsky_media else {},
+                        likes=int(item.get("likeCount", 0) or 0),
+                        reposts=int(item.get("repostCount", 0) or 0),
+                        replies=int(item.get("replyCount", 0) or 0),
+                    )
+                )
+            return results, {"status": "ok", "count": len(results)}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_bluesky_posts(query: str, limit: int = 8) -> List[RawPost]:
+    posts, _ = await fetch_bluesky_posts_with_status(query, limit=limit)
+    return posts
+
+
+async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
+    q = query.strip()
+    token_rec = get_token_record("mastodon")
+    if token_rec and not q:
+        host = str(token_rec.get("instance") or "mastodon.social")
+        url = f"https://{host}/api/v1/timelines/home"
+        req_headers = {
+            "Accept": "application/json",
+            "User-Agent": "Samvad/1.0",
+            "Authorization": f"Bearer {token_rec['access_token']}",
+        }
+    else:
+        tag = re.sub(r"[^a-zA-Z0-9]", "", (q or "technology").split()[0]) or "technology"
+        url = f"https://mastodon.social/api/v1/timelines/tag/{tag}"
+        req_headers = {"Accept": "application/json", "User-Agent": "Samvad/1.0"}
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=req_headers) as client:
+            resp = await client.get(url, params={"limit": limit})
+            rows: List[Dict[str, Any]] = resp.json() if resp.status_code == 200 else []
+            if token_rec and not q and len(rows) < limit:
+                host = str(token_rec.get("instance") or "mastodon.social")
+                pub_resp = await client.get(f"https://{host}/api/v1/timelines/public", params={"limit": limit})
+                if pub_resp.status_code == 200:
+                    seen_ids = {str(r.get("id") or "") for r in rows}
+                    for r in pub_resp.json():
+                        rid = str(r.get("id") or "")
+                        if rid and rid in seen_ids:
+                            continue
+                        if rid:
+                            seen_ids.add(rid)
+                        rows.append(r)
+                    resp = pub_resp
+            if not rows and resp.status_code != 200:
+                return [], {"status": "error", "detail": f"HTTP {resp.status_code}", "count": 0}
+            results: List[RawPost] = []
+            for item in rows[:limit]:
+                reblog = item.get("reblog")
+                source_item = reblog or item
+                raw_html = source_item.get("content", "")
+                soup = BeautifulSoup(raw_html, "html.parser")
+                text = soup.get_text(" ", strip=True)
+                if not text:
+                    continue
+
+                acct = source_item.get("account", {})
+                booster = item.get("account", {}) if reblog else {}
+
+                ext_urls = URL_RE.findall(text)
+                for a in soup.find_all("a", href=True):
+                    href = a["href"]
+                    if href.startswith("http") and "/tags/" not in href and href not in ext_urls:
+                        ext_urls.append(href)
+
+                masto_media = []
+                for attachment in source_item.get("media_attachments") or []:
+                    kind = (attachment.get("type") or "image").lower()
+                    media_url = attachment.get("url") or attachment.get("preview_url") or ""
+                    if media_url:
+                        masto_media.append({
+                            "type": kind if kind in {"image", "video", "audio"} else "link",
+                            "url": media_url,
+                            "thumbnail": attachment.get("preview_url"),
+                            "alt": attachment.get("description") or "",
+                        })
+                media_type = masto_media[0]["type"] if len(masto_media) == 1 else ("mixed" if masto_media else "text")
+                results.append(
+                    RawPost(
+                        id=f"masto-{source_item.get('id', uuid.uuid4().hex[:8])}",
+                        platform=Platform.MASTODON,
+                        author=acct.get("display_name") or acct.get("username", "mastodon"),
+                        author_handle=f"@{acct.get('acct', 'user')}",
+                        author_followers=int(acct.get("followers_count", 0) or 0),
+                        url=source_item.get("url") or item.get("url") or "",
+                        created_at=source_item.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                        text=text,
+                        language=source_item.get("language"),
+                        is_repost=bool(reblog),
+                        reposted_from=f"@{booster.get('acct')}" if reblog and booster.get("acct") else None,
+                        external_urls=ext_urls,
+                        media_type=media_type,
+                        likes=int(source_item.get("favourites_count", 0) or 0),
+                        reposts=int(source_item.get("reblogs_count", 0) or 0),
+                        replies=int(source_item.get("replies_count", 0) or 0),
+                        metadata={"media": masto_media} if masto_media else {},
+                    )
+                )
+            return results, {"status": "ok", "count": len(results)}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_mastodon_posts(query: str, limit: int = 8) -> List[RawPost]:
+    posts, _ = await fetch_mastodon_posts_with_status(query, limit=limit)
+    return posts
+
+
+def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: str, limit: int = 8) -> List[RawPost]:
+    """Parse both RSS 2.0 (<item>) and Atom (<entry>) XML feeds cleanly."""
+    root = ET.fromstring(xml_text)
+    atom_ns = "{http://www.w3.org/2005/Atom}"
+    results: List[RawPost] = []
+
+    rss_items = root.findall(".//item")
+    if rss_items:
+        for idx, item in enumerate(rss_items[:limit]):
+            title = html.unescape((item.findtext("title") or "").strip())
+            link = (item.findtext("link") or "").strip()
+            desc_html = item.findtext("description") or ""
+            desc = BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
+            text = f"{title} — {desc}".strip(" —") if desc and desc != link else title
+            if not text:
+                continue
+            results.append(
+                RawPost(
+                    id=f"{platform.value}-rss-{idx}-{abs(hash(link or text)) % 100000}",
+                    platform=platform,
+                    author=default_author,
+                    author_handle=default_author.lower().replace(" ", "_"),
+                    url=link,
+                    text=text[:1200],
+                    external_urls=[link] if link else [],
+                )
+            )
+        return results
+
+    # Atom (<entry>) fallback (e.g. Reddit .rss, GitHub releases, arXiv Atom)
+    atom_entries = root.findall(f".//{atom_ns}entry") or root.findall(".//entry")
+    for idx, entry in enumerate(atom_entries[:limit]):
+        title_el = entry.find(f"{atom_ns}title")
+        if title_el is None:
+            title_el = entry.find("title")
+        title = html.unescape((title_el.text or "").strip()) if title_el is not None else ""
+
+        link_el = entry.find(f"{atom_ns}link")
+        if link_el is None:
+            link_el = entry.find("link")
+        link = link_el.attrib.get("href", "").strip() if link_el is not None else ""
+
+        content_el = entry.find(f"{atom_ns}content")
+        if content_el is None:
+            content_el = entry.find("content")
+        if content_el is None:
+            content_el = entry.find(f"{atom_ns}summary")
+        if content_el is None:
+            content_el = entry.find("summary")
+        desc_html = content_el.text or "" if content_el is not None else ""
+        desc_soup = BeautifulSoup(desc_html, "html.parser")
+        desc = desc_soup.get_text(" ", strip=True)
+
+        author_el = entry.find(f"{atom_ns}author/{atom_ns}name")
+        if author_el is None:
+            author_el = entry.find("author/name")
+        author = (author_el.text or "").strip() if author_el is not None else default_author
+
+        updated_el = entry.find(f"{atom_ns}updated") or entry.find(f"{atom_ns}published")
+        created_at = (updated_el.text or "").strip() if updated_el is not None else datetime.now(timezone.utc).isoformat()
+
+        text = f"{title} — {desc}".strip(" —") if desc and desc != title else title
+        if not text:
+            continue
+        ext_urls = [u for u in URL_RE.findall(desc) if "reddit.com" not in u]
+        for a in desc_soup.find_all("a", href=True):
+            href = a["href"]
+            if href.startswith("http") and "reddit.com" not in href and href not in ext_urls:
+                ext_urls.append(href)
+        if link and (platform != Platform.REDDIT or "reddit.com" not in link):
+            if link not in ext_urls:
+                ext_urls.insert(0, link)
+        results.append(
+            RawPost(
+                id=f"{platform.value}-atom-{idx}-{abs(hash(link or text)) % 100000}",
+                platform=platform,
+                author=author,
+                author_handle=author,
+                url=link,
+                created_at=created_at,
+                text=text[:1200],
+                external_urls=ext_urls,
+            )
+        )
+    return results
+
+
+async def fetch_reddit_posts_with_status(query: str, limit: int = 8) -> Tuple[List[RawPost], Dict[str, Any]]:
+    q = query.strip()
+    headers = {
+        "User-Agent": "Samvad/1.0 (https://github.com/samvad; cross-platform-signal-reader)",
+        "Accept": "application/json, application/atom+xml, application/xml;q=0.9",
+    }
+    json_url = "https://www.reddit.com/search.json" if q else "https://www.reddit.com/r/science+technology+worldnews/hot.json"
+    json_params = {"q": q, "limit": limit, "sort": "relevance", "t": "week"} if q else {"limit": limit}
+
+    try:
+        async with httpx.AsyncClient(timeout=6.0, headers=headers, follow_redirects=True) as client:
+            resp = await client.get(json_url, params=json_params)
+            if resp.status_code == 200:
+                children = resp.json().get("data", {}).get("children", [])
+                results: List[RawPost] = []
+                for child in children:
+                    d = child.get("data", {})
+                    title = html.unescape((d.get("title") or "").strip())
+                    selftext = html.unescape((d.get("selftext") or "").strip())
+                    body = f"{title}. {selftext}".strip() if selftext else title
+                    if not body:
+                        continue
+                    ext_url = d.get("url_overridden_by_dest") or d.get("url") or ""
+                    ext_urls = [ext_url] if ext_url and "reddit.com" not in ext_url else []
+                    created_utc = d.get("created_utc")
+                    created_iso = (
+                        datetime.fromtimestamp(created_utc, tz=timezone.utc).isoformat()
+                        if created_utc
+                        else datetime.now(timezone.utc).isoformat()
+                    )
+                    reddit_media = []
+                    if d.get("is_video"):
+                        video_url = ((d.get("secure_media") or {}).get("reddit_video") or {}).get("fallback_url")
+                        if video_url:
+                            reddit_media.append({"type": "video", "url": video_url, "thumbnail": d.get("thumbnail"), "alt": title})
+                    elif d.get("post_hint") == "image" or str(d.get("url_overridden_by_dest", "")).lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+                        image_url = d.get("url_overridden_by_dest") or d.get("url") or ""
+                        if image_url:
+                            reddit_media.append({"type": "image", "url": image_url, "thumbnail": d.get("thumbnail"), "alt": title})
+                    score = int(d.get("score") or d.get("ups") or 0)
+                    num_comments = int(d.get("num_comments") or 0)
+                    results.append(
+                        RawPost(
+                            id=f"reddit-{d.get('id', uuid.uuid4().hex[:8])}",
+                            platform=Platform.REDDIT,
+                            author=f"u/{d.get('author', 'redditor')}",
+                            author_handle=f"u/{d.get('author', 'redditor')}",
+                            url=f"https://www.reddit.com{d.get('permalink', '')}",
+                            created_at=created_iso,
+                            text=body[:1400],
+                            is_repost=bool(d.get("crosspost_parent_list")),
+                            external_urls=ext_urls,
+                            likes=score,
+                            replies=num_comments,
+                            views=max(score * 25, num_comments * 60),
+                            media_type=reddit_media[0]["type"] if len(reddit_media) == 1 else ("mixed" if reddit_media else "text"),
+                            metadata={"media": reddit_media} if reddit_media else {},
+                        )
+                    )
+                return results, {"status": "ok", "count": len(results), "mode": "json"}
+
+            # Fallback to Reddit official Atom RSS feed when JSON returns 403/429
+            rss_url = (
+                f"https://www.reddit.com/search.rss?q={quote_plus(q)}&sort=relevance"
+                if q
+                else "https://www.reddit.com/r/science+technology/hot.rss"
+            )
+            rss_resp = await client.get(rss_url)
+            if rss_resp.status_code == 200:
+                parsed = _parse_xml_feed_items(rss_resp.text, platform=Platform.REDDIT, default_author="Reddit", limit=limit)
+                return parsed, {"status": "ok", "count": len(parsed), "mode": "atom-fallback"}
+
+            return [], {"status": "error", "detail": f"HTTP {resp.status_code} (fallback HTTP {rss_resp.status_code})", "count": 0}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_reddit_posts(query: str, limit: int = 8) -> List[RawPost]:
+    posts, _ = await fetch_reddit_posts_with_status(query, limit=limit)
+    return posts
+
+
+async def fetch_rss_posts_with_status(
+    feed_urls: Optional[List[str]] = None,
+    limit: int = 6,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
+    urls = feed_urls or ["https://hnrss.org/frontpage", "https://export.arxiv.org/rss/cs.AI"]
+    results: List[RawPost] = []
+    errors: List[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+            for feed_url in urls:
+                try:
+                    resp = await client.get(feed_url)
+                    if resp.status_code == 200:
+                        source_label = "arXiv" if "arxiv.org" in feed_url else "Hacker News" if "hnrss.org" in feed_url else "RSS Wire"
+                        results.extend(
+                            _parse_xml_feed_items(resp.text, platform=Platform.RSS, default_author=source_label, limit=limit)
+                        )
+                    else:
+                        errors.append(f"{feed_url}: HTTP {resp.status_code}")
+                except Exception as exc:
+                    errors.append(f"{feed_url}: {exc}")
+        status = "ok" if results or not errors else "error"
+        return results, {"status": status, "count": len(results), "detail": "; ".join(errors) if errors else "ok"}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_rss_posts(feed_url: str = "https://hnrss.org/frontpage", limit: int = 6) -> List[RawPost]:
+    posts, _ = await fetch_rss_posts_with_status([feed_url], limit=limit)
+    return posts
+
+
+async def _resolve_meta_token_async(platform: str, ai_config: Optional[AIConfig] = None) -> Optional[str]:
+    return (
+        await ensure_fresh_access_token(platform)
+        or (ai_config.meta_access_token if ai_config else None)
+        or os.getenv("META_ACCESS_TOKEN")
+    )
+
+
+async def fetch_threads_posts_with_status(
+    ai_config: Optional[AIConfig] = None,
+    limit: int = 10,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
+    """Unified Threads Graph API connector supporting OAuth token, settings token, or env token."""
+    token = await _resolve_meta_token_async("threads", ai_config)
+    if not token:
+        return [], {"status": "needs_auth", "detail": "Connect Threads OAuth or set META_ACCESS_TOKEN", "count": 0}
+
+    url = "https://graph.threads.net/v1.0/me/threads"
+    params = {
+        "fields": "id,text,timestamp,permalink,username,media_type,media_url,thumbnail_url,is_quote_post",
+        "limit": limit,
+        "access_token": token,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(url, params=params)
+            if resp.status_code != 200:
+                return [], {"status": "error", "detail": f"Threads Graph HTTP {resp.status_code}", "count": 0}
+            rows = resp.json().get("data", [])
+            results: List[RawPost] = []
+            for row in rows:
+                txt = (row.get("text") or "").strip()
+                if not txt:
+                    continue
+                username = row.get("username", "threads_user")
+                media_type_raw = str(row.get("media_type") or "TEXT").lower()
+                media_url = row.get("media_url")
+                kind = "video" if media_type_raw == "video" else "image" if media_type_raw in {"image", "carousel_album"} else "text"
+                media = [{"type": kind, "url": media_url, "thumbnail": row.get("thumbnail_url"), "alt": "Threads attachment"}] if media_url else []
+                results.append(
+                    RawPost(
+                        id=f"th-meta-{row.get('id', uuid.uuid4().hex[:8])}",
+                        platform=Platform.THREADS,
+                        author=f"@{username}",
+                        author_handle=f"@{username}",
+                        author_verified=True,
+                        url=row.get("permalink") or "",
+                        created_at=row.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+                        text=txt,
+                        is_repost=bool(row.get("is_quote_post", False)),
+                        external_urls=URL_RE.findall(txt),
+                        media_type=kind if media else "text",
+                        metadata={"media": media} if media else {},
+                    )
+                )
+            return results, {"status": "ok", "count": len(results)}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_threads_posts(limit: int = 10, ai_config: Optional[AIConfig] = None) -> List[RawPost]:
+    posts, _ = await fetch_threads_posts_with_status(ai_config=ai_config, limit=limit)
+    return posts
+
+
+async def fetch_meta_threads_posts(ai_config: Optional[AIConfig] = None, limit: int = 10) -> List[RawPost]:
+    posts, _ = await fetch_threads_posts_with_status(ai_config=ai_config, limit=limit)
+    return posts
+
+
+async def fetch_x_posts_with_status(
+    query: str = "",
+    limit: int = 10,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
+    oauth_tok = await ensure_fresh_access_token("x")
+    token = oauth_tok or os.getenv("X_BEARER_TOKEN")
+    if not token:
+        return [], {"status": "needs_auth", "detail": "Connect X OAuth or set X_BEARER_TOKEN", "count": 0}
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            if query.strip() and not oauth_tok:
+                # App-only bearer token supports recent search directly
+                resp = await client.get(
+                    "https://api.twitter.com/2/tweets/search/recent",
+                    params={
+                        "query": f"{query.strip()} -is:retweet",
+                        "max_results": max(10, min(limit, 50)),
+                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id",
+                        "expansions": "attachments.media_keys,author_id",
+                        "media.fields": "type,url,preview_image_url,alt_text",
+                        "user.fields": "name,username,verified",
+                    },
+                    headers=headers,
+                )
+                default_user = {"name": "X User", "username": "x"}
+            else:
+                me = await client.get(
+                    "https://api.x.com/2/users/me",
+                    params={"user.fields": "name,username,profile_image_url"},
+                    headers=headers,
+                )
+                if me.status_code != 200:
+                    return [], {"status": "error", "detail": f"X /users/me HTTP {me.status_code}", "count": 0}
+                default_user = me.json().get("data", {})
+                # Prefer reverse_chronological home timeline when authorized, falling back to user tweets
+                resp = await client.get(
+                    f"https://api.x.com/2/users/{default_user['id']}/timelines/reverse_chronological",
+                    params={
+                        "max_results": max(5, min(limit, 100)),
+                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id",
+                        "expansions": "attachments.media_keys,author_id",
+                        "media.fields": "type,url,preview_image_url,alt_text",
+                        "user.fields": "name,username,verified",
+                    },
+                    headers=headers,
+                )
+                if resp.status_code in {401, 403, 404}:
+                    resp = await client.get(
+                        f"https://api.x.com/2/users/{default_user['id']}/tweets",
+                        params={
+                            "max_results": max(5, min(limit, 100)),
+                            "tweet.fields": "created_at,text,public_metrics,attachments,entities",
+                            "expansions": "attachments.media_keys",
+                            "media.fields": "type,url,preview_image_url,alt_text",
+                        },
+                        headers=headers,
+                    )
+
+            if resp.status_code != 200:
+                return [], {"status": "error", "detail": f"X API HTTP {resp.status_code}", "count": 0}
+            data = resp.json()
+            media_by_key = {m["media_key"]: m for m in data.get("includes", {}).get("media", [])}
+            users_by_id = {u["id"]: u for u in data.get("includes", {}).get("users", [])}
+
+            results: List[RawPost] = []
+            for row in data.get("data", []) or []:
+                media = []
+                for key in row.get("attachments", {}).get("media_keys", []):
+                    item = media_by_key.get(key, {})
+                    media_url = item.get("url") or item.get("preview_image_url")
+                    if media_url:
+                        media.append({"type": item.get("type", "image"), "url": media_url, "thumbnail": item.get("preview_image_url"), "alt": item.get("alt_text") or ""})
+
+                expanded_urls = [
+                    u.get("expanded_url")
+                    for u in (row.get("entities") or {}).get("urls", [])
+                    if u.get("expanded_url") and "twitter.com" not in u.get("expanded_url") and "x.com" not in u.get("expanded_url")
+                ]
+                metrics = row.get("public_metrics", {})
+                author_obj = users_by_id.get(row.get("author_id"), default_user)
+                username = author_obj.get("username", "x")
+                results.append(
+                    RawPost(
+                        id=f"x-oauth-{row['id']}",
+                        platform=Platform.X,
+                        author=author_obj.get("name") or username,
+                        author_handle=f"@{username}",
+                        author_verified=bool(author_obj.get("verified", False)),
+                        url=f"https://x.com/{username}/status/{row['id']}",
+                        created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                        text=row.get("text", ""),
+                        external_urls=expanded_urls,
+                        media_type=media[0]["type"] if len(media) == 1 else ("mixed" if media else "text"),
+                        metadata={"media": media} if media else {},
+                        likes=int(metrics.get("like_count", 0)),
+                        reposts=int(metrics.get("retweet_count", 0)),
+                        replies=int(metrics.get("reply_count", 0)),
+                        views=int(metrics.get("impression_count", 0) or 0),
+                    )
+                )
+            return results, {"status": "ok", "count": len(results)}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_x_posts(limit: int = 10, query: str = "") -> List[RawPost]:
+    posts, _ = await fetch_x_posts_with_status(query=query, limit=limit)
+    return posts
+
+
+async def fetch_facebook_posts_with_status(
+    ai_config: Optional[AIConfig] = None,
+    limit: int = 10,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
+    token = await _resolve_meta_token_async("facebook", ai_config)
+    if not token:
+        return [], {"status": "needs_auth", "detail": "Connect Facebook/Meta OAuth or set META_ACCESS_TOKEN", "count": 0}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(
+                "https://graph.facebook.com/v21.0/me/posts",
+                params={"fields": "id,message,created_time,permalink_url,full_picture", "limit": limit, "access_token": token},
+            )
+            if resp.status_code != 200:
+                resp = await client.get(
+                    "https://graph.facebook.com/v21.0/me/feed",
+                    params={"fields": "id,message,created_time,permalink_url,full_picture", "limit": limit, "access_token": token},
+                )
+            if resp.status_code != 200:
+                return [], {"status": "error", "detail": f"Facebook Graph HTTP {resp.status_code}", "count": 0}
+            results = []
+            for row in resp.json().get("data", []):
+                text = (row.get("message") or "").strip()
+                if not text:
+                    continue
+                media = [{"type": "image", "url": row["full_picture"], "alt": "Facebook post image"}] if row.get("full_picture") else []
+                results.append(
+                    RawPost(
+                        id=f"fb-meta-{row['id']}",
+                        platform=Platform.FACEBOOK,
+                        author="Facebook Account",
+                        author_handle="facebook",
+                        url=row.get("permalink_url") or "",
+                        created_at=row.get("created_time") or datetime.now(timezone.utc).isoformat(),
+                        text=text,
+                        external_urls=URL_RE.findall(text),
+                        media_type="image" if media else "text",
+                        metadata={"media": media} if media else {},
+                    )
+                )
+            return results, {"status": "ok", "count": len(results)}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_facebook_posts(limit: int = 10, ai_config: Optional[AIConfig] = None) -> List[RawPost]:
+    posts, _ = await fetch_facebook_posts_with_status(ai_config=ai_config, limit=limit)
+    return posts
+
+
+async def fetch_instagram_posts_with_status(
+    ai_config: Optional[AIConfig] = None,
+    limit: int = 10,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
+    token = await _resolve_meta_token_async("instagram", ai_config)
+    if not token:
+        return [], {"status": "needs_auth", "detail": "Connect Instagram/Meta OAuth or set META_ACCESS_TOKEN", "count": 0}
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            pages = await client.get(
+                "https://graph.facebook.com/v21.0/me/accounts",
+                params={"fields": "instagram_business_account{id,username}", "access_token": token},
+            )
+            ig_account = None
+            if pages.status_code == 200:
+                ig_account = next(
+                    (page.get("instagram_business_account") for page in pages.json().get("data", []) if page.get("instagram_business_account")),
+                    None,
+                )
+
+            if ig_account:
+                ig_id = ig_account["id"]
+                ig_username = ig_account.get("username") or "instagram"
+                media_endpoint = f"https://graph.facebook.com/v21.0/{ig_id}/media"
+            else:
+                # Fallback for direct Instagram User access tokens
+                ig_username = "instagram"
+                media_endpoint = "https://graph.instagram.com/me/media"
+
+            resp = await client.get(
+                media_endpoint,
+                params={"fields": "id,caption,media_type,media_url,permalink,thumbnail_url,timestamp,username", "limit": limit, "access_token": token},
+            )
+            if resp.status_code != 200:
+                return [], {"status": "error", "detail": f"Instagram Graph HTTP {resp.status_code}", "count": 0}
+            results = []
+            for row in resp.json().get("data", []):
+                text = (row.get("caption") or "").strip()
+                if not text:
+                    continue
+                media_type = str(row.get("media_type") or "IMAGE").upper()
+                kind = "video" if media_type == "VIDEO" else "image"
+                media_url = row.get("media_url")
+                media = [{"type": kind, "url": media_url, "thumbnail": row.get("thumbnail_url"), "alt": text}] if media_url else []
+                uname = row.get("username") or ig_username
+                results.append(
+                    RawPost(
+                        id=f"ig-meta-{row['id']}",
+                        platform=Platform.INSTAGRAM,
+                        author=uname,
+                        author_handle=f"@{uname}",
+                        url=row.get("permalink") or "",
+                        created_at=row.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+                        text=text,
+                        external_urls=URL_RE.findall(text),
+                        media_type=kind if media else "text",
+                        metadata={"media": media} if media else {},
+                    )
+                )
+            return results, {"status": "ok", "count": len(results)}
+    except Exception as exc:
+        return [], {"status": "error", "detail": str(exc), "count": 0}
+
+
+async def fetch_instagram_posts(limit: int = 10, ai_config: Optional[AIConfig] = None) -> List[RawPost]:
+    posts, _ = await fetch_instagram_posts_with_status(ai_config=ai_config, limit=limit)
+    return posts
+
+
+def parse_raw_paste_text(raw_paste: str) -> List[RawPost]:
+    """
+    Parse user-pasted posts separated by blank lines or `---`.
+    Supports optional `[platform | @author]` prefix on the first line of each block.
+    """
+    blocks = [b.strip() for b in re.split(r"\n\s*---\s*\n|\n{2,}", raw_paste.strip()) if b.strip()]
+    posts: List[RawPost] = []
+    for idx, block in enumerate(blocks):
+        platform = Platform.MANUAL
+        author = "Imported Post"
+        handle = "@imported"
+        text = block
+
+        header_match = re.match(r"^\[(\w+)(?:\s*\|\s*([^\]]+))?\]\s*(.+)$", block, re.S)
+        if header_match:
+            plat_raw = header_match.group(1).lower()
+            if plat_raw in {p.value for p in Platform}:
+                platform = Platform(plat_raw)
+            if header_match.group(2):
+                author = header_match.group(2).strip()
+                handle = author if author.startswith("@") else f"@{author.lower().replace(' ', '')}"
+            text = header_match.group(3).strip()
+
+        posts.append(
+            RawPost(
+                id=f"paste-{idx+1}-{uuid.uuid4().hex[:6]}",
+                platform=platform,
+                author=author,
+                author_handle=handle,
+                text=text,
+                external_urls=URL_RE.findall(text),
+            )
+        )
+    return posts

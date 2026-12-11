@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Samvad — Original Signal Social Feed</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=13">
+  <script type="module" src="/assets/app-native.js?v=13"></script>
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to curated feed</a>
+
+  <header class="top-bar">
+    <div class="top-bar__inner">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true">◈</span>
+        <span class="brand__name">Samvad</span>
+      </div>
+
+      <div class="header-center">
+        <div class="feed-search">
+          <input id="feed-search-input" type="search" placeholder="Search signal… ( / )" aria-label="Search feed posts">
+          <button type="button" id="feed-search-clear" class="btn btn-icon" aria-label="Clear search" hidden>✕</button>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <label class="quick-lang-wrap" aria-label="Preferred translation language">
+          <span aria-hidden="true">🌐</span>
+          <select id="header-lang-select" class="quick-lang-select" aria-label="Translate feed to language"></select>
+        </label>
+        <button type="button" id="open-compose-btn" class="btn btn-primary btn-sm" aria-label="Compose new original post">
+          + Post
+        </button>
+        <button type="button" id="open-profile-btn" class="profile-avatar" aria-label="Open profile settings">
+          <span class="profile-avatar__fallback">S</span>
+          <img id="profile-avatar-img" class="profile-avatar__image" alt="" hidden>
+        </button>
+        <button type="button" id="theme-toggle-btn" class="btn btn-icon" aria-pressed="false" aria-label="Toggle color theme">
+          ◐
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1" class="shell">
+    <nav aria-label="Feed views" class="feed-nav-row" role="tablist">
+      <div class="view-tabs">
+        <button type="button" role="tab" id="tab-for-you" aria-selected="true" data-feed-tab="for-you" class="tab-btn is-active">
+          For You <span id="count-for-you" class="pill-count">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-saved" aria-selected="false" data-feed-tab="saved" class="tab-btn">
+          Following &amp; Saved <span id="count-saved" class="pill-count">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-sleeping" aria-selected="false" data-feed-tab="sleeping" class="tab-btn">
+          Sleeping <span id="count-sleeping" class="pill-count">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-duplicates" aria-selected="false" data-feed-tab="duplicates" class="tab-btn">
+          Duplicates Blocked <span id="count-duplicates" class="pill-count">0</span>
+        </button>
+        <button type="button" role="tab" id="tab-noise" aria-selected="false" data-feed-tab="noise" class="tab-btn">
+          Noise Filtered <span id="count-noise" class="pill-count">0</span>
+        </button>
+      </div>
+      <div class="feed-nav-meta">
+        <span id="feed-latency-pill" class="latency-pill"></span>
+        <button type="button" id="feed-live-toggle" class="subtle-nav-btn is-live" aria-pressed="true" title="Toggle continual live feed stream"><span class="live-dot" aria-hidden="true"></span><span>Live</span></button>
+        <button type="button" id="feed-clear-filter-btn" class="subtle-nav-btn" hidden aria-label="Clear active topic filter">✕ Clear</button>
+        <button type="button" id="feed-refresh-btn" class="subtle-nav-btn" aria-label="Refresh feed" title="Refresh feed">↻</button>
+      </div>
+    </nav>
+
+    <section id="trending-bar" class="trending-bar" aria-label="Bot-free trending topics" hidden></section>
+
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
+
+    <button type="button" id="new-posts-pill" class="new-posts-pill" hidden>↑ 0 new posts</button>
+    <section id="panel-original" role="tabpanel" class="feed-list"></section>
+    <section id="panel-saved" role="tabpanel" class="feed-list" hidden></section>
+    <section id="panel-sleeping" role="tabpanel" class="feed-list" hidden></section>
+    <section id="panel-duplicates" role="tabpanel" class="feed-list" hidden></section>
+    <section id="panel-noise" role="tabpanel" class="feed-list" hidden></section>
+  </main>
+
+  <footer class="site-footer">
+    <p>Samvad · Original signal only · Anti-bot trending · Built-in fact score &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> navigate</p>
+  </footer>
+
+  <nav class="feed-nav-dock" aria-label="Quick post navigation">
+    <button type="button" id="dock-prev-btn" class="dock-btn" aria-label="Previous post (k)" title="Previous post (k)">‹</button>
+    <button type="button" id="dock-next-btn" class="dock-btn" aria-label="Next post (j)" title="Next post (j)">›</button>
+    <button type="button" id="dock-top-btn" class="dock-btn" aria-label="Back to top" title="Back to top" hidden>↑</button>
+  </nav>
+
+  <!-- Compose Original Post Modal -->
+  <dialog id="compose-dialog" closedby="any" aria-labelledby="compose-title">
+    <div class="dialog-header">
+      <h1 id="compose-title">Publish Original Post</h1>
+      <button type="button" id="close-compose-btn" class="btn btn-icon" aria-label="Close composer">✕</button>
+    </div>
+    <p class="dialog-desc">
+      Samvad checks your post for originality (no duplicates/repost spam) and calculates a live Fact Score before publishing.
+    </p>
+    <form id="compose-form" class="dialog-form">
+      <div class="settings-row">
+        <div class="field">
+          <label for="compose-author">Display name</label>
+          <input id="compose-author" type="text" value="Samvad Member" maxlength="60">
+        </div>
+        <div class="field">
+          <label for="compose-handle">Handle</label>
+          <input id="compose-handle" type="text" value="@member" maxlength="40">
+        </div>
+      </div>
+      <div class="field">
+        <label for="compose-text">Your original post (include a source URL for higher Fact Score)</label>
+        <textarea id="compose-text" rows="5" required maxlength="1400" placeholder="Share verified observations, data, or analysis with a primary source link..."></textarea>
+      </div>
+      <div class="field">
+        <label for="compose-image">Optional image URL</label>
+        <input id="compose-image" type="url" placeholder="https://...">
+      </div>
+      <div id="compose-feedback" class="compose-feedback" role="status" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button type="button" id="cancel-compose-btn" class="btn btn-secondary">Cancel</button>
+        <button type="submit" id="publish-post-btn" class="btn btn-primary">Publish Original</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Profile Settings (All Filters, Platforms, Translation & API Keys) -->
+  <dialog id="profile-dialog" closedby="any" aria-labelledby="profile-title">
+    <div class="dialog-header">
+      <h1 id="profile-title">Profile &amp; Feed Settings</h1>
+      <button type="button" id="close-profile-btn" class="btn btn-icon" aria-label="Close profile settings">✕</button>
+    </div>
+
+    <form id="profile-form" class="dialog-form profile-wizard">
+      <div class="profile-progress" id="profile-progress" aria-label="Profile setup progress"></div>
+
+      <section class="profile-step" data-profile-step="0">
+        <div class="conversation-prompt"><span class="prompt-icon">◉</span><div><p class="prompt-eyebrow">Let’s personalize Samvad</p><h2>How should your profile look?</h2></div></div>
+        <div class="profile-picture-row"><div class="profile-picture-preview"><span id="profile-preview-fallback">S</span><img id="profile-preview-img" alt="Profile display picture preview" hidden></div><div class="field"><label for="profile-picture-input">Choose a profile photo</label><input id="profile-picture-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif"><button type="button" id="remove-profile-picture-btn" class="btn btn-secondary">Use S instead</button></div></div>
+      </section>
+
+      <section class="profile-step" data-profile-step="1" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">🌐</span><div><p class="prompt-eyebrow">Reading preference</p><h2>Which language feels natural?</h2></div></div>
+        <select id="lang-select" name="target_language" class="conversation-select"><option value="en">English</option><option value="zh-CN">Chinese Simplified</option><option value="hi">Hindi</option><option value="es">Spanish</option><option value="ar">Arabic</option><option value="fr">French</option><option value="bn">Bengali</option><option value="pt">Portuguese</option><option value="ru">Russian</option><option value="ur">Urdu</option><option value="id">Indonesian</option><option value="de">German</option><option value="ja">Japanese</option><option value="mr">Marathi</option><option value="te">Telugu</option><option value="tr">Turkish</option><option value="ta">Tamil</option><option value="vi">Vietnamese</option><option value="ko">Korean</option><option value="pa">Punjabi</option><option value="gu">Gujarati</option><option value="kn">Kannada</option><option value="ml">Malayalam</option><option value="fa">Persian</option><option value="it">Italian</option><option value="th">Thai</option><option value="ms">Malay</option></select>
+      </section>
+
+      <section class="profile-step" data-profile-step="2" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">⌕</span><div><p class="prompt-eyebrow">Optional topic</p><h2>Want to focus on one topic?</h2></div></div>
+        <div class="field"><label for="query-input">Topic or keyword</label><input id="query-input" name="query" type="search" placeholder="Try science, solar, climate..." autocomplete="off"></div><p class="conversation-tip">Leave this empty for a balanced mix.</p>
+      </section>
+
+      <section class="profile-step" data-profile-step="3" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">✓</span><div><p class="prompt-eyebrow">Quality preference</p><h2>How carefully should we filter?</h2></div></div>
+        <div class="choice-cards"><label class="choice-card"><input type="radio" name="strictness" value="relaxed"><span class="choice-icon">○</span><strong>Relaxed</strong><small>More variety</small></label><label class="choice-card"><input type="radio" name="strictness" value="balanced" checked><span class="choice-icon">◐</span><strong>Balanced</strong><small>Quality + variety</small></label><label class="choice-card"><input type="radio" name="strictness" value="strict"><span class="choice-icon">●</span><strong>Strict</strong><small>Strong signals only</small></label></div>
+        <input id="strictness-select" type="hidden" value="balanced"><div class="field"><label for="min-fact-range">Minimum fact score: <output id="min-fact-out" for="min-fact-range">0</output>/100</label><input id="min-fact-range" name="min_fact_score" type="range" min="0" max="90" step="5" value="0"></div>
+      </section>
+
+      <section class="profile-step" data-profile-step="4" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">⊞</span><div><p class="prompt-eyebrow">Choose sources</p><h2>Where should posts come from?</h2></div></div>
+        <div class="source-choice-grid"><label class="source-choice"><input id="include-demo-chk" type="checkbox" checked><span class="source-icon">✦</span><strong>Curated feed</strong></label><label class="source-choice"><input id="include-live-chk" type="checkbox" checked><span class="source-icon">⚡</span><strong>Live public feeds</strong></label></div>
+        <div id="platform-toggles" class="platform-chips profile-platform-chips"><label class="chip-toggle"><input type="checkbox" value="threads" checked><span>◉ Threads</span></label><label class="chip-toggle"><input type="checkbox" value="instagram" checked><span>◎ Instagram</span></label><label class="chip-toggle"><input type="checkbox" value="facebook" checked><span>f Facebook</span></label><label class="chip-toggle"><input type="checkbox" value="x" checked><span>𝕏 X</span></label><label class="chip-toggle"><input type="checkbox" value="bluesky" checked><span>☁ Bluesky</span></label><label class="chip-toggle"><input type="checkbox" value="mastodon" checked><span>≋ Mastodon</span></label><label class="chip-toggle"><input type="checkbox" value="reddit" checked><span>● Reddit</span></label><label class="chip-toggle"><input type="checkbox" value="rss" checked><span>≋ RSS</span></label><label class="chip-toggle"><input type="checkbox" value="manual" checked><span>✦ Samvad Posts</span></label></div>
+      </section>
+
+      <section class="profile-step" data-profile-step="5" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">⌁</span><div><p class="prompt-eyebrow">Optional connections</p><h2>Tap an icon to connect</h2></div></div>
+        <div class="account-connect-icons" role="group" aria-label="Social account connections">
+          <button type="button" class="connect-icon-btn platform-logo--x" data-oauth-connect="x" aria-label="Connect X" aria-pressed="false" title="X">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4l16 16M20 4L4 20"/></svg>
+            <span class="connect-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="connect-icon-btn platform-logo--facebook" data-oauth-connect="facebook" aria-label="Connect Facebook" aria-pressed="false" title="Facebook">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 8h3V4h-3a4 4 0 0 0-4 4v3H7v4h3v5h4v-5h3l1-4h-4V8a1 1 0 0 1 1-1z"/></svg>
+            <span class="connect-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="connect-icon-btn platform-logo--threads" data-oauth-connect="threads" aria-label="Connect Threads" aria-pressed="false" title="Threads">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M15.5 11.5c0-2.5-1.5-4-3.6-4-2 0-3.4 1.3-3.4 3.2 0 1.8 1.3 3 3.2 3 1.7 0 2.9-.9 3.3-2.2.4 2.4-.9 4.5-3.2 4.5"/></svg>
+            <span class="connect-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="connect-icon-btn platform-logo--instagram" data-oauth-connect="instagram" aria-label="Connect Instagram" aria-pressed="false" title="Instagram">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="5"/><circle cx="12" cy="12" r="3.5"/><circle cx="17" cy="7" r="0.8"/></svg>
+            <span class="connect-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="connect-icon-btn platform-logo--bluesky" data-oauth-connect="bluesky" aria-label="Connect Bluesky" aria-pressed="false" title="Bluesky">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 11c-2.5-4.5-6-6-7.5-5.2-.9.5-.8 3.2-.2 5 .6 1.8 2.1 2.7 3.7 2.4-2.2.5-3.5 2-2.6 4.2.9 2.1 3.7 2.2 6.6-1.4 2.9 3.6 5.7 3.5 6.6 1.4.9-2.2-.4-3.7-2.6-4.2 1.6.3 3.1-.6 3.7-2.4.6-1.8.7-4.5-.2-5C18 5 14.5 6.5 12 11z"/></svg>
+            <span class="connect-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="connect-icon-btn platform-logo--mastodon" data-oauth-connect="mastodon" aria-label="Connect Mastodon" aria-pressed="false" title="Mastodon">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 11.5c0-4.3-2.8-5.5-5.5-5.7-1.6-.1-3.4-.1-5 0C6.8 6 4 7.2 4 11.5c0 4.8.4 7.5 3.6 8.3 1.4.4 2.8.5 4.2.4v-2c-1.5.1-3-.1-3.8-.7-.8-.6-.9-1.6-.9-2.7 1 .3 2 .5 3.1.5 1.8 0 3.3-.2 4.8-.6 1.9-.5 3.5-1.7 3.5-3.2zM9 14v-3.5c0-1.2.8-1.8 1.6-1.8s1.4.6 1.4 1.8v2h1.4v-2c0-1.2.6-1.8 1.4-1.8s1.6.6 1.6 1.8V14"/></svg>
+            <span class="connect-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <div id="quick-auth-panel" class="quick-auth-panel" hidden>
+          <p id="quick-auth-title" class="prompt-eyebrow"></p>
+          <div id="quick-auth-bsky" class="settings-row" hidden>
+            <div class="field">
+              <label for="bsky-handle">Bluesky handle</label>
+              <input id="bsky-handle" type="text" placeholder="you.bsky.social" autocomplete="username">
+            </div>
+            <div class="field">
+              <label for="bsky-app-pwd">App password</label>
+              <input id="bsky-app-pwd" type="password" placeholder="xxxx-xxxx-xxxx-xxxx" autocomplete="off">
+            </div>
+          </div>
+          <div id="quick-auth-token-wrap" class="field" hidden>
+            <label for="quick-auth-token">Access token (for instant user-auth without OAuth app setup)</label>
+            <input id="quick-auth-token" type="password" placeholder="Paste user access / bearer token..." autocomplete="off">
+          </div>
+          <div class="dialog-actions">
+            <button type="button" id="quick-auth-cancel" class="btn btn-secondary btn-sm">Cancel</button>
+            <button type="button" id="quick-auth-submit" class="btn btn-primary btn-sm">Connect</button>
+          </div>
+        </div>
+        <p id="oauth-status-msg" class="conversation-tip"></p>
+      </section>
+
+      <section class="profile-step" data-profile-step="6" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">⚙</span><div><p class="prompt-eyebrow">Optional setup</p><h2>Add a translation or AI key?</h2></div></div>
+        <div class="keys-grid"><div class="field"><label for="key-gemini">Gemini</label><input id="key-gemini" type="password" placeholder="Optional key" autocomplete="off"></div><div class="field"><label for="key-openai">OpenAI</label><input id="key-openai" type="password" placeholder="Optional key" autocomplete="off"></div><div class="field"><label for="key-gtranslate">Google Translate</label><input id="key-gtranslate" type="password" placeholder="Optional key" autocomplete="off"></div><div class="field"><label for="key-meta">Meta Graph</label><input id="key-meta" type="password" placeholder="Optional token" autocomplete="off"></div></div>
+      </section>
+
+      <section class="profile-step" data-profile-step="7" hidden>
+        <div class="conversation-prompt"><span class="prompt-icon">✓</span><div><p class="prompt-eyebrow">Everything is ready</p><h2>Review your Samvad profile</h2></div></div>
+        <div class="profile-review" id="profile-review"></div>
+      </section>
+
+      <div class="wizard-actions">
+        <button type="button" id="reset-profile-btn" class="review-reset">Reset</button>
+        <div class="wizard-nav-cluster">
+          <button type="button" id="wizard-prev-btn" class="subtle-nav-btn" hidden aria-label="Previous step">← Back</button>
+          <button type="button" id="wizard-skip-btn" class="subtle-nav-btn" hidden aria-label="Skip optional step">Skip</button>
+          <button type="button" id="wizard-next-btn" class="btn btn-secondary btn-sm" hidden aria-label="Next step">Next →</button>
+          <button type="submit" id="save-profile-btn" class="btn btn-primary btn-sm">Done</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

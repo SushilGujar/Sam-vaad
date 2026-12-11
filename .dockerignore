@@ -1,0 +1,17 @@
+.git/
+.github/
+.env
+.env.*
+.venv/
+venv/
+certs/
+ios/
+extension/
+tests/
+scripts/
+*.db
+*.sqlite
+__pycache__/
+*.pyc
+.DS_Store
+.vscode/
