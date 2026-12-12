@@ -210,28 +210,129 @@ def _offline_translate(text: str, source_lang: str, target_lang: str) -> str:
     return result
 
 
+def _split_chunks(text: str, max_chars: int) -> list[str]:
+    """Split text into <= max_chars chunks along paragraph/sentence/word boundaries."""
+    if len(text) <= max_chars:
+        return [text]
+
+    chunks: list[str] = []
+    current = ""
+    for para in text.split("\n"):
+        piece = para
+        if len(piece) <= max_chars:
+            candidate = f"{current}\n{piece}" if current else piece
+            if len(candidate) <= max_chars:
+                current = candidate
+            else:
+                if current:
+                    chunks.append(current)
+                current = piece
+            continue
+
+        if current:
+            chunks.append(current)
+            current = ""
+
+        # Split long paragraph by sentences, then words if needed
+        sentences = re.split(r"(?<=[.!?।。！？])\s+", piece)
+        buf = ""
+        for sent in sentences:
+            if len(sent) > max_chars:
+                if buf:
+                    chunks.append(buf)
+                    buf = ""
+                words = sent.split(" ")
+                wbuf = ""
+                for w in words:
+                    cand = f"{wbuf} {w}".strip() if wbuf else w
+                    if len(cand) <= max_chars:
+                        wbuf = cand
+                    else:
+                        if wbuf:
+                            chunks.append(wbuf)
+                        wbuf = w[:max_chars]
+                if wbuf:
+                    chunks.append(wbuf)
+            else:
+                cand = f"{buf} {sent}".strip() if buf else sent
+                if len(cand) <= max_chars:
+                    buf = cand
+                else:
+                    if buf:
+                        chunks.append(buf)
+                    buf = sent
+        if buf:
+            current = buf
+
+    if current:
+        chunks.append(current)
+    return chunks or [text[:max_chars]]
+
+
+_MYMEMORY_ERR_MARKERS = (
+    "QUERY LENGTH LIMIT EXCEEDED",
+    "MYMEMORY WARNING",
+    "PLEASE SELECT TWO DISTINCT LANGUAGES",
+    "INVALID LANGUAGE PAIR",
+)
+
+
 async def _public_google_translate(text: str, source_lang: str, target_lang: str) -> Optional[str]:
+    chunks = _split_chunks(text, 1400)
+    translated_chunks: list[str] = []
     try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.get("https://translate.googleapis.com/translate_a/single", params={"client": "gtx", "sl": source_lang or "auto", "tl": target_lang, "dt": "t", "q": text})
-            if resp.status_code == 200:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            for chunk in chunks:
+                if not chunk.strip():
+                    translated_chunks.append(chunk)
+                    continue
+                resp = await client.post(
+                    "https://translate.googleapis.com/translate_a/single",
+                    params={"client": "gtx", "sl": source_lang or "auto", "tl": target_lang, "dt": "t"},
+                    data={"q": chunk},
+                )
+                if resp.status_code != 200:
+                    return None
                 data = resp.json()
                 parts = [segment[0] for segment in (data[0] or []) if segment and segment[0]]
-                translated = "".join(parts).strip()
-                return translated if translated else None
+                piece = "".join(parts).strip()
+                if not piece:
+                    return None
+                translated_chunks.append(piece)
+        joined = "\n".join(translated_chunks).strip()
+        return joined if joined else None
     except Exception:
         pass
     return None
 
 
 async def _mymemory_translate(text: str, source_lang: str, target_lang: str) -> Optional[str]:
+    chunks = _split_chunks(text, 450)
+    translated_chunks: list[str] = []
     try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.get("https://api.mymemory.translated.net/get", params={"q": text, "langpair": f"{source_lang}|{target_lang}"})
-            if resp.status_code == 200:
-                translated = resp.json().get("responseData", {}).get("translatedText", "").strip()
-                if translated and translated.lower() != text.lower():
-                    return translated
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            for chunk in chunks:
+                if not chunk.strip():
+                    translated_chunks.append(chunk)
+                    continue
+                resp = await client.get(
+                    "https://api.mymemory.translated.net/get",
+                    params={"q": chunk, "langpair": f"{source_lang}|{target_lang}"},
+                )
+                if resp.status_code != 200:
+                    return None
+                payload = resp.json()
+                status_code = payload.get("responseStatus")
+                if status_code not in (200, "200", None):
+                    return None
+                piece = (payload.get("responseData", {}).get("translatedText") or "").strip()
+                upper = piece.upper()
+                if not piece or any(m in upper for m in _MYMEMORY_ERR_MARKERS):
+                    return None
+                translated_chunks.append(piece)
+        joined = "\n".join(translated_chunks).strip()
+        if joined and joined.lower() != text.lower():
+            return joined
     except Exception:
         pass
     return None
@@ -315,8 +416,6 @@ async def translate_text(text: str, target_language: str = "en", source_language
 
     translated = _offline_translate(text, src, tgt)
     if translated != text:
-        _TRANSLATION_CACHE[cache_key] = (translated, "local-lexicon-engine")
         return translated, src, True, "local-lexicon-engine"
 
-    _TRANSLATION_CACHE[cache_key] = (text, "translation-unavailable")
     return text, src, False, "translation-unavailable"

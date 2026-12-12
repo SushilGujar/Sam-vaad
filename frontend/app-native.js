@@ -1,6 +1,9 @@
+import { getLocale, initLocale, setLocale, t } from './i18n.js?v=25';
+
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
 const STORAGE_SESSION_ID = 'samvad_session_id';
+const IS_LOCAL_DEV = ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
 
 function getSessionId() {
   try {
@@ -46,15 +49,31 @@ const LANGS = {
 };
 
 function detectBrowserLanguage() {
-  const nav = (navigator.language || 'en').trim();
-  if (LANGS[nav]) return nav;
-  const short = nav.split('-')[0];
-  return LANGS[short] ? short : 'en';
+  const candidates = [...(navigator.languages || []), navigator.language || 'en'];
+  for (const raw of candidates) {
+    const norm = String(raw || '').trim();
+    if (!norm) continue;
+    if (LANGS[norm]) return norm;
+    const short = norm.split('-')[0].toLowerCase();
+    if (short === 'zh') return 'zh-CN';
+    if (LANGS[short]) return short;
+  }
+  return 'en';
+}
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (theme === 'light' || theme === 'dark') {
+    root.dataset.theme = theme;
+  } else {
+    delete root.dataset.theme;
+  }
 }
 
 const DEFAULT_PREFS = {
   query: '',
   targetLanguage: detectBrowserLanguage(),
+  theme: 'system',
   strictness: 'balanced',
   minFactScore: 0,
   includeDemo: true,
@@ -142,19 +161,11 @@ function attachViewTracking(card, postId) {
               viewTimers.delete(id);
               state.viewedThisSession.add(id);
               try {
-                const resp = await fetch(`/api/posts/${encodeURIComponent(id)}/view`, {
+                await fetch(`/api/posts/${encodeURIComponent(id)}/view`, {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ session_id: state.sessionId }),
                 });
-                if (resp.ok) {
-                  const res = await resp.json();
-                  const badge = entry.target.querySelector('.view-sleep-badge');
-                  if (badge) {
-                    badge.hidden = false;
-                    badge.textContent = `💤 Viewed (×${res.view_sessions}) · sleeps ${formatDurationMinutes(res.sleep_seconds)}`;
-                  }
-                }
               } catch {
                 // Non-fatal if backend offline
               }
@@ -187,6 +198,112 @@ function el(tag, attrs = {}, children = []) {
   return n;
 }
 
+function svgIcon(name) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const add = (tag, attrs) => {
+    const node = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.append(node);
+  };
+  if (name === 'endorse') {
+    add('path', { d: 'M12 4l7 8h-4.5v8h-5v-8H5z' });
+  } else if (name === 'bookmark') {
+    add('path', { d: 'M6 4h12v17l-6-4-6 4V4z' });
+  } else if (name === 'note') {
+    add('path', { d: 'M5 4h14v12H9l-4 4V4z' });
+    add('path', { d: 'M9 9h6M9 12.5h4' });
+  } else if (name === 'search') {
+    add('circle', { cx: '11', cy: '11', r: '6.5' });
+    add('path', { d: 'M20 20l-4.3-4.3' });
+  } else if (name === 'translate') {
+    add('path', { d: 'M4 7h11M9.5 4v3M12 7c-.8 3.2-2.7 5.6-6 7.5M7 9.5c1.1 1.7 2.6 3.1 4.5 4.2' });
+    add('path', { d: 'M14 19l3-8 3 8M15.1 16.5h3.8' });
+  } else if (name === 'external') {
+    add('path', { d: 'M14 5h5v5' });
+    add('path', { d: 'M10 14L19 5' });
+    add('path', { d: 'M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5' });
+  } else if (name === 'eye') {
+    add('path', { d: 'M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z' });
+    add('circle', { cx: '12', cy: '12', r: '2.6' });
+  }
+  return svg;
+}
+
+function formatCompactViews(views) {
+  const n = Number(views || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  try {
+    return new Intl.NumberFormat(getLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  } catch {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+    return String(Math.round(n));
+  }
+}
+
+let activeActionsCard = null;
+
+function setCardActionsOpen(card, open) {
+  if (activeActionsCard && activeActionsCard !== card) {
+    activeActionsCard.classList.remove('is-actions-open');
+  }
+  card.classList.toggle('is-actions-open', open);
+  activeActionsCard = open ? card : null;
+}
+
+function attachCardRevealGestures(card) {
+  let pressTimer = null;
+  let startX = 0;
+  let startY = 0;
+  let longPressed = false;
+
+  const clearPress = () => {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+
+  card.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('a, button, input, textarea, select, summary, .media-stage')) return;
+    if (e.pointerType === 'mouse') {
+      if (e.button !== 0) return;
+      setCardActionsOpen(card, !card.classList.contains('is-actions-open'));
+      return;
+    }
+    // Touch / pen: reveal on long-press (380ms) without interfering with scrolling
+    clearPress();
+    longPressed = false;
+    startX = e.clientX;
+    startY = e.clientY;
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      longPressed = true;
+      setCardActionsOpen(card, true);
+      if (typeof navigator.vibrate === 'function') navigator.vibrate(12);
+    }, 380);
+  });
+
+  card.addEventListener('pointermove', (e) => {
+    if (!pressTimer) return;
+    if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+      clearPress();
+    }
+  });
+
+  card.addEventListener('pointerup', clearPress);
+  card.addEventListener('pointercancel', clearPress);
+  card.addEventListener('contextmenu', (e) => {
+    if (longPressed) {
+      e.preventDefault();
+      longPressed = false;
+    }
+  });
+}
+
 function platformLogo(platform) {
   const key = String(platform).toLowerCase();
   const marks = {
@@ -208,12 +325,50 @@ function platformLogo(platform) {
   });
 }
 
-function renderLinks(text) {
-  const normalized = String(text || '')
-    .replace(/https?:\/\/[ \t]+/gi, (m) => m.replace(/\s+/g, ''))
+function isValidExternalUrl(raw) {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return h.includes('.') && !h.startsWith('.') && !h.endsWith('.') && h !== 'www' && h !== 'www.';
+  } catch {
+    return false;
+  }
+}
+
+function cleanPostProse(text, stripUrls = false) {
+  let out = String(text || '')
+    // Strip broken ActivityPub/Flipboard URL artifacts like "https://www/ bbc.co.uk/..." or "www/ bbc.co.uk/..."
+    .replace(/(?:https?:\/\/)?www\/?\s*\.\s*[a-z0-9.-]+\.[a-z]{2,}\/[^\n]*/gi, '')
+    .replace(/(?:https?:\/\/)?www\/\s*[a-z0-9.-]+\.[a-z]{2,}\/[^\n]*/gi, '')
+    // Strip broken space-split URLs with tracking params
+    .replace(/(?:https?:\/\/)?(?:www\.\s+)?[a-z0-9-]+\.(?:co\.uk|com|org|net|gov|edu|io|ai|news)\/\S*\s+\S*\?utm_[^\s]+/gi, '')
+    // Strip Flipboard/ActivityPub boilerplate "Posted into <Topic> @ <handle>"
+    .replace(/(?:\n+|\s+)Posted\s+into\s+[^\n@]{1,80}@\s*[\w.-]+(?:@[\w.-]+)?\s*$/gi, '')
+    .replace(/https?:\/\/[ \t]+/gi, (m) => m.replace(/\s+/g, ''));
+
+  if (stripUrls) {
+    out = out.replace(/https?:\/\/[^\s<>]+/gi, '');
+  }
+
+  // Strip noisy hashtag-only lines and trailing hashtag walls while keeping prose clean
+  out = out
+    .split('\n')
+    .filter((line) => !/^\s*(?:#[\p{L}\p{N}_-]+\s*)+$/u.test(line))
+    .map((line) => line.replace(/(?:\s+#[\p{L}\p{N}_-]+)+\s*$/gu, ''))
+    .join('\n')
+    .replace(/(?:#[\p{L}\p{N}_-]+\s*){2,}/gu, ' ')
+    .replace(/#([\p{L}\p{N}_-]+)/gu, '$1');
+
+  return out
     .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+function renderLinks(text, stripUrls = false) {
+  const normalized = cleanPostProse(text, stripUrls);
 
   const root = document.createElement('div');
   root.className = 'post-content post-content--rich';
@@ -225,19 +380,18 @@ function renderLinks(text) {
     const value = match[0];
     if (/^https?:\/\//i.test(value)) {
       const clean = value.replace(/[),.;!?]+$/, '');
-      try {
+      if (isValidExternalUrl(clean)) {
         const parsed = new URL(clean);
+        const host = parsed.hostname.replace(/^www\./i, '');
         root.append(
           el('a', {
             href: parsed.href,
             target: '_blank',
             rel: 'noopener noreferrer',
             className: 'post-inline-link',
-            textContent: parsed.hostname + parsed.pathname,
+            textContent: host,
           })
         );
-      } catch {
-        root.append(document.createTextNode(clean));
       }
       if (clean.length < value.length) root.append(document.createTextNode(value.slice(clean.length)));
     } else {
@@ -255,10 +409,56 @@ function renderLinks(text) {
   return root;
 }
 
+function buildLinkPreviewCard(item) {
+  if (!isValidExternalUrl(item.url)) return null;
+  const host = item.domain || new URL(item.url).hostname.replace(/^www\./i, '');
+  const card = el('a', {
+    className: 'link-preview-card',
+    href: item.url,
+    target: '_blank',
+    rel: 'noopener noreferrer',
+  });
+  if (item.thumbnail && isValidExternalUrl(item.thumbnail)) {
+    const img = el('img', {
+      className: 'link-preview-card__thumb',
+      src: item.thumbnail,
+      alt: item.title || host,
+      loading: 'lazy',
+    });
+    img.addEventListener('error', () => img.remove());
+    card.append(img);
+  }
+  const body = el('div', { className: 'link-preview-card__body' });
+  body.append(el('span', { className: 'link-preview-card__domain', textContent: host }));
+  if (item.title) {
+    body.append(el('strong', { className: 'link-preview-card__title', textContent: item.title }));
+  }
+  if (item.description) {
+    body.append(el('span', { className: 'link-preview-card__desc', textContent: item.description }));
+  }
+  card.append(body);
+  return card;
+}
+
 function media(post) {
-  if (!post.media?.length) return null;
+  const items = Array.isArray(post.media) ? [...post.media] : [];
+  if (!items.length && Array.isArray(post.external_urls)) {
+    const firstValid = post.external_urls.find((u) => isValidExternalUrl(u));
+    if (firstValid) {
+      items.push({
+        type: 'link',
+        url: firstValid,
+        domain: new URL(firstValid).hostname.replace(/^www\./i, ''),
+        title: '',
+        description: '',
+        thumbnail: '',
+      });
+    }
+  }
+  if (!items.length) return null;
+
   const grid = el('div', { className: 'post-media' });
-  for (const item of post.media.slice(0, 4)) {
+  for (const item of items.slice(0, 4)) {
     if (!item.url) continue;
     if (item.type === 'video') {
       const v = el('video', { className: 'post-media__video', controls: true, preload: 'metadata' });
@@ -272,6 +472,9 @@ function media(post) {
       const a = el('a', { className: 'post-media__link', href: item.url, target: '_blank', rel: 'noopener noreferrer' });
       a.append(el('img', { className: 'post-media__image', src: item.url, alt: item.alt || 'Post image', loading: 'lazy' }));
       grid.append(a);
+    } else if (item.type === 'link') {
+      const preview = buildLinkPreviewCard(item);
+      if (preview) grid.append(preview);
     }
   }
   return grid.childElementCount ? grid : null;
@@ -389,7 +592,10 @@ async function loadFeed({ background = false } = {}) {
 
   const p = state.prefs;
   const latencyPill = document.getElementById('feed-latency-pill');
-  if (!background && latencyPill) latencyPill.textContent = 'Updating…';
+  if (latencyPill) {
+    latencyPill.hidden = !IS_LOCAL_DEV;
+    if (IS_LOCAL_DEV && !background) latencyPill.textContent = 'Updating…';
+  }
 
   try {
     const r = await fetch('/api/feed/process', {
@@ -422,7 +628,7 @@ async function loadFeed({ background = false } = {}) {
       applyBackgroundUpdate(data);
     }
 
-    if (latencyPill) {
+    if (latencyPill && IS_LOCAL_DEV) {
       latencyPill.textContent = formatLatencyText(data, ms);
     }
   } catch (e) {
@@ -436,23 +642,45 @@ async function loadFeed({ background = false } = {}) {
 }
 
 function renderTrending(topics) {
-  const bar = document.getElementById('trending-bar');
-  if (!bar) return;
-  bar.replaceChildren();
+  const rail = document.getElementById('trending-bar');
+  if (!rail) return;
+  rail.replaceChildren();
   if (!topics?.length) {
-    bar.hidden = true;
+    rail.hidden = true;
     return;
   }
-  bar.hidden = false;
-  bar.append(el('span', { className: 'trending-label', textContent: 'Trending (Bot-Free):' }));
-  for (const item of topics) {
+  rail.hidden = false;
+
+  const head = el('div', { className: 'trends-rail__head' });
+  head.append(el('h2', { className: 'trends-rail__title', textContent: t('trends.title') }));
+  rail.append(head);
+
+  const counts = topics.map((t) => Math.max(1, Number(t.post_count || 1)));
+  const maxCount = Math.max(...counts);
+  const minCount = Math.min(...counts);
+  const span = Math.max(1, maxCount - minCount);
+
+  const grid = el('div', { className: 'trends-heatmap' });
+  topics.forEach((item, idx) => {
+    const count = Math.max(1, Number(item.post_count || 1));
+    const countRatio = maxCount === minCount ? 1 : (count - minCount) / span;
+    let heatLevel = 1;
+    if (idx === 0) heatLevel = 5;
+    else if (idx <= 2 && countRatio >= 0.35) heatLevel = 4;
+    else if (idx <= 5) heatLevel = 3;
+    else if (idx <= 8) heatLevel = 2;
+    else heatLevel = 1;
     const isActive = state.searchQuery.toLowerCase() === item.topic.toLowerCase();
-    const chip = el('button', {
+
+    const tile = el('button', {
       type: 'button',
-      className: `trending-chip${isActive ? ' is-active' : ''}`,
-      textContent: `${item.topic} · ${item.avg_fact_score}% fact`,
+      className: `heat-tile heat-tile--l${heatLevel}${isActive ? ' is-active' : ''}`,
+      'aria-pressed': isActive ? 'true' : 'false',
+      'aria-label': t('trends.filterAria', { topic: item.topic }),
     });
-    chip.addEventListener('click', () => {
+    tile.append(el('span', { className: 'heat-tile__topic', textContent: item.topic }));
+
+    tile.addEventListener('click', () => {
       const searchInput = document.getElementById('feed-search-input');
       const clearBtn = document.getElementById('feed-search-clear');
       const clearFilterBtn = document.getElementById('feed-clear-filter-btn');
@@ -469,8 +697,10 @@ function renderTrending(topics) {
       }
       loadFeed();
     });
-    bar.append(chip);
-  }
+    grid.append(tile);
+  });
+
+  rail.append(grid);
 }
 
 function deriveTrendingFromPosts(posts) {
@@ -496,12 +726,8 @@ function deriveTrendingFromPosts(posts) {
   }
   return Array.from(counts.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 6)
-    .map(([topic, post_count]) => {
-      const arr = scores.get(topic) || [50];
-      const avg_fact_score = Math.round(arr.reduce((s, v) => s + v, 0) / arr.length);
-      return { topic, post_count, avg_fact_score };
-    });
+    .slice(0, 12)
+    .map(([topic, post_count]) => ({ topic, post_count }));
 }
 
 function applyBackgroundUpdate(data) {
@@ -631,37 +857,29 @@ function renderPostList(box, posts, emptyMsg, trackViews = false) {
 
 function buildPostCard(post, trackViews = false) {
     let showingOriginal = false;
-    const isSameLang = post.detected_language === post.target_language || !post.is_translated;
-    let currentBody = renderLinks(isSameLang ? post.original_text : post.translated_text);
+    const hasOriginalDiff = Boolean(
+      post.is_translated ||
+      (post.original_text && post.translated_text && post.original_text.trim() !== post.translated_text.trim())
+    );
+    const hasLinkPreview = Boolean(
+      (post.media || []).some((m) => m.type === 'link') ||
+      (post.external_urls || []).some((u) => isValidExternalUrl(u))
+    );
+    let currentBody = renderLinks(hasOriginalDiff ? post.translated_text : post.original_text, hasLinkPreview);
 
-    const langBadge = el('button', {
+    const factBadge = el('button', {
       type: 'button',
-      className: 'badge badge--lang',
-      textContent: post.is_translated ? `🌐 ${post.detected_language} → ${post.target_language}` : `🌐 ${post.detected_language}`,
-      'aria-label': 'Toggle original text or change language',
-    });
-
-    langBadge.addEventListener('click', () => {
-      if (!post.is_translated) return;
-      showingOriginal = !showingOriginal;
-      const nextBody = renderLinks(showingOriginal ? post.original_text : post.translated_text);
-      currentBody.replaceWith(nextBody);
-      currentBody = nextBody;
-      langBadge.textContent = showingOriginal
-        ? `🌐 Original (${post.detected_language})`
-        : `🌐 ${post.detected_language} → ${post.target_language}`;
-    });
-
-    const factBadge = el('span', {
-      className: `badge ${factClass(post.fact_score)}`,
-      textContent: `${factIcon(post.fact_score)} Fact ${post.fact_score}`,
-      title: post.fact_summary,
+      className: `badge badge--fact-btn ${factClass(post.fact_score)}`,
+      textContent: `${factIcon(post.fact_score)} ${post.fact_score}`,
+      title: t('card.factTooltip'),
+      'aria-label': `${t('card.factTooltip')} (${post.fact_score}/100)`,
+      'aria-expanded': 'false',
     });
 
     const followBtn = el('button', {
       type: 'button',
       className: `action-btn${post.followed_author ? ' is-on' : ''}`,
-      textContent: post.followed_author ? 'Following' : '+ Follow',
+      textContent: post.followed_author ? t('card.following') : t('card.follow'),
     });
     followBtn.addEventListener('click', async () => {
       const r = await fetch('/api/authors/follow', {
@@ -673,29 +891,29 @@ function buildPostCard(post, trackViews = false) {
         const res = await r.json();
         post.followed_author = res.following;
         followBtn.classList.toggle('is-on', res.following);
-        followBtn.textContent = res.following ? 'Following' : '+ Follow';
+        followBtn.textContent = res.following ? t('card.following') : t('card.follow');
       }
     });
+
+    const viewsNum = Number(post.engagement?.views || 0);
+    const viewsText = formatCompactViews(viewsNum);
+    const viewsEl = viewsText
+      ? el('span', {
+          className: 'post-views',
+          'aria-label': t('card.viewsAria', { count: viewsText }),
+          title: t('card.viewsAria', { count: viewsText }),
+        }, [svgIcon('eye'), el('span', { textContent: viewsText })])
+      : null;
 
     const head = el('div', { className: 'post-card__head' }, [
       el('div', { className: 'author-block' }, [
         platformLogo(post.platform),
         el('strong', { textContent: post.author }),
         el('span', { className: 'author-handle', textContent: post.author_handle }),
+        viewsEl,
         followBtn,
       ]),
-      el('div', { className: 'language-block' }, [
-        post.duplicate_count > 0
-          ? el('span', { className: 'badge badge--original', textContent: `★ Original · ${post.duplicate_count} dup blocked` })
-          : el('span', { className: 'badge badge--original', textContent: '★ Original' }),
-        factBadge,
-        langBadge,
-        el('span', {
-          className: 'badge view-sleep-badge',
-          hidden: !(post.view_sessions > 0),
-          textContent: post.view_sessions > 0 ? `👁 Seen ×${post.view_sessions}` : '',
-        }),
-      ]),
+      el('div', { className: 'language-block' }, [factBadge]),
     ]);
 
     // Community Notes list
@@ -705,7 +923,7 @@ function buildPostCard(post, trackViews = false) {
       for (const note of post.community_notes || []) {
         notesBox.append(
           el('div', { className: 'community-note' }, [
-            el('div', { className: 'community-note__head', textContent: `Community Note · ${note.author}` }),
+            el('div', { className: 'community-note__head', textContent: t('card.communityNoteBy', { author: note.author }) }),
             el('p', { textContent: note.note_text }),
             note.source_url
               ? el('a', { href: note.source_url, target: '_blank', rel: 'noopener noreferrer', textContent: note.source_url })
@@ -716,41 +934,53 @@ function buildPostCard(post, trackViews = false) {
     };
     renderNotes();
 
-    // Action bar (Endorse, Community Note, Bookmark, Source, Author Search)
+    // Universal icon action bar (revealed on mouse down or touch long-press)
+    const endorseCount = el('span', {
+      className: 'icon-action-count',
+      textContent: post.endorsements ? String(post.endorsements) : '',
+    });
+    endorseCount.hidden = !post.endorsements;
     const endorseBtn = el('button', {
       type: 'button',
-      className: `action-btn${post.endorsements > 0 ? ' is-on' : ''}`,
-      textContent: `▲ Endorse${post.endorsements ? ` (${post.endorsements})` : ''}`,
-    });
+      className: `icon-action-btn${post.endorsements ? ' icon-action-btn--counted is-on' : ''}`,
+      'aria-label': t('card.actionEndorse'),
+      title: t('card.actionEndorse'),
+    }, [svgIcon('endorse'), endorseCount]);
     endorseBtn.addEventListener('click', async () => {
       const r = await fetch(`/api/posts/${encodeURIComponent(post.id)}/endorse`, { method: 'POST' });
       if (r.ok) {
         const res = await r.json();
         post.endorsements = res.endorsements;
-        endorseBtn.classList.add('is-on');
-        endorseBtn.textContent = `▲ Endorse (${res.endorsements})`;
+        endorseBtn.classList.add('is-on', 'icon-action-btn--counted');
+        endorseCount.hidden = false;
+        endorseCount.textContent = String(res.endorsements);
       }
     });
 
     const bookmarkBtn = el('button', {
       type: 'button',
-      className: `action-btn${post.bookmarked ? ' is-on' : ''}`,
-      textContent: post.bookmarked ? '★ Saved' : '☆ Save',
-    });
+      className: `icon-action-btn icon-action-btn--bookmark${post.bookmarked ? ' is-on' : ''}`,
+      'aria-label': post.bookmarked ? t('card.actionSaved') : t('card.actionSave'),
+      title: post.bookmarked ? t('card.actionSaved') : t('card.actionSave'),
+      'aria-pressed': String(Boolean(post.bookmarked)),
+    }, [svgIcon('bookmark')]);
     bookmarkBtn.addEventListener('click', async () => {
       const r = await fetch(`/api/posts/${encodeURIComponent(post.id)}/bookmark`, { method: 'POST' });
       if (r.ok) {
         const res = await r.json();
         post.bookmarked = res.bookmarked;
         bookmarkBtn.classList.toggle('is-on', res.bookmarked);
-        bookmarkBtn.textContent = res.bookmarked ? '★ Saved' : '☆ Save';
+        bookmarkBtn.setAttribute('aria-pressed', String(res.bookmarked));
+        const lbl = res.bookmarked ? t('card.actionSaved') : t('card.actionSave');
+        bookmarkBtn.setAttribute('aria-label', lbl);
+        bookmarkBtn.setAttribute('title', lbl);
       }
     });
 
     const noteForm = el('form', { className: 'note-form', hidden: true });
-    const noteInput = el('textarea', { rows: 2, required: true, placeholder: 'Add verified context or fact-check note...' });
-    const noteSource = el('input', { type: 'url', placeholder: 'Source URL (optional)' });
-    const noteSubmit = el('button', { type: 'submit', className: 'btn btn-primary btn-sm', textContent: 'Submit Note' });
+    const noteInput = el('textarea', { rows: 2, required: true, placeholder: t('card.notePlaceholder') });
+    const noteSource = el('input', { type: 'url', placeholder: t('card.noteSourcePlaceholder') });
+    const noteSubmit = el('button', { type: 'submit', className: 'btn btn-primary btn-sm', textContent: t('card.noteSubmit') });
     noteForm.append(noteInput, noteSource, el('div', { className: 'dialog-actions' }, [noteSubmit]));
     noteForm.addEventListener('submit', async (ev) => {
       ev.preventDefault();
@@ -776,34 +1006,75 @@ function buildPostCard(post, trackViews = false) {
 
     const noteToggleBtn = el('button', {
       type: 'button',
-      className: 'action-btn',
-      textContent: '⚑ Add Note',
-    });
+      className: 'icon-action-btn',
+      'aria-label': t('card.actionNote'),
+      title: t('card.actionNote'),
+    }, [svgIcon('note')]);
     noteToggleBtn.addEventListener('click', () => {
       noteForm.hidden = !noteForm.hidden;
       if (!noteForm.hidden) noteInput.focus();
     });
 
-    const actionsRow = el('div', { className: 'post-footer' }, [
-      el('div', { className: 'post-actions' }, [
-        endorseBtn,
-        bookmarkBtn,
-        noteToggleBtn,
-        el('button', {
-          type: 'button',
-          className: 'action-btn',
-          textContent: '🔍 More',
-          'data-search-by': post.author,
-        }),
+    const moreBtn = el('button', {
+      type: 'button',
+      className: 'icon-action-btn',
+      'aria-label': t('card.actionMore'),
+      title: t('card.actionMore'),
+      'data-search-by': post.author,
+    }, [svgIcon('search')]);
+
+    let originalToggleBtn = null;
+    if (hasOriginalDiff) {
+      const origLabel = t('card.actionOriginal', { lang: post.detected_language || '' });
+      originalToggleBtn = el('button', {
+        type: 'button',
+        className: 'icon-action-btn',
+        'aria-label': origLabel,
+        title: origLabel,
+        'aria-pressed': 'false',
+      }, [svgIcon('translate')]);
+      originalToggleBtn.addEventListener('click', () => {
+        showingOriginal = !showingOriginal;
+        const nextBody = renderLinks(showingOriginal ? post.original_text : post.translated_text, hasLinkPreview);
+        currentBody.replaceWith(nextBody);
+        currentBody = nextBody;
+        originalToggleBtn.classList.toggle('is-on', showingOriginal);
+        originalToggleBtn.setAttribute('aria-pressed', String(showingOriginal));
+        const nextLbl = showingOriginal
+          ? t('card.actionTranslated', { lang: post.target_language || '' })
+          : t('card.actionOriginal', { lang: post.detected_language || '' });
+        originalToggleBtn.setAttribute('aria-label', nextLbl);
+        originalToggleBtn.setAttribute('title', nextLbl);
+      });
+    }
+
+    const sourceLink = post.url
+      ? el('a', {
+          href: post.url,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          className: 'icon-action-btn',
+          'aria-label': t('card.actionSource'),
+          title: t('card.actionSource'),
+        }, [svgIcon('external')])
+      : null;
+
+    const actionsWrap = el('div', { className: 'post-footer-wrap' }, [
+      el('div', { className: 'post-footer post-footer--icons' }, [
+        el('div', { className: 'icon-actions-row' }, [
+          endorseBtn,
+          bookmarkBtn,
+          noteToggleBtn,
+          moreBtn,
+          originalToggleBtn,
+        ]),
+        sourceLink,
       ]),
-      post.url
-        ? el('a', { href: post.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Source ↗' })
-        : null,
     ]);
 
     const bd = post.fact_breakdown || {};
     const audit = el('details', { className: 'audit-details' }, [
-      el('summary', { textContent: `Fact Check: ${post.fact_summary}` }),
+      el('summary', { textContent: t('card.factCheckPrefix', { summary: post.fact_summary }) }),
       el('div', { className: 'audit-grid' }, [
         el('div', { className: 'breakdown-bars' }, [
           el('span', { className: 'breakdown-pill', textContent: `Source ${bd.source_credibility ?? 0}/30` }),
@@ -816,6 +1087,15 @@ function buildPostCard(post, trackViews = false) {
         post.claims?.length ? el('p', { textContent: `Claims: ${post.claims.join(' | ')}` }) : null,
       ]),
     ]);
+    audit.hidden = true;
+
+    factBadge.addEventListener('click', () => {
+      const willShow = audit.hidden;
+      audit.hidden = !willShow;
+      if (willShow) audit.open = true;
+      factBadge.setAttribute('aria-expanded', String(willShow));
+      factBadge.classList.toggle('is-active', willShow);
+    });
 
     const card = el('article', { className: 'post-card', 'data-post-id': post.id }, [
       head,
@@ -823,9 +1103,10 @@ function buildPostCard(post, trackViews = false) {
       media(post),
       notesBox,
       noteForm,
-      actionsRow,
+      actionsWrap,
       audit,
     ]);
+    attachCardRevealGestures(card);
     if (trackViews) attachViewTracking(card, post.id);
     return card;
 }
@@ -860,8 +1141,9 @@ function setupHeaderLanguage() {
     select.append(el('option', { value: code, textContent: name }));
   }
   select.value = state.prefs.targetLanguage || 'en';
-  select.addEventListener('change', () => {
+  select.addEventListener('change', async () => {
     savePrefs({ ...state.prefs, targetLanguage: select.value });
+    await setLocale(select.value);
     syncProfile();
     loadFeed();
   });
@@ -1009,12 +1291,20 @@ function setupOAuthButtons() {
       ) {
         msgEl.textContent = `OAuth callbacks require HTTPS. Open ${expectedBase} instead of ${window.location.origin}.`;
       }
+      let connectedTotal = 0;
       for (const btn of document.querySelectorAll('[data-oauth-connect]')) {
         const p = btn.getAttribute('data-oauth-connect');
         const info = accounts[p] || {};
-        const connected = Boolean(info.connected || connectorCapabilities[p]?.connected);
+        const cap = connectorCapabilities[p] || {};
+        const connected = Boolean(info.connected || cap.connected);
+        const configured = Boolean(cap.oauth_configured || p === 'bluesky' || p === 'mastodon');
+        if (connected) connectedTotal += 1;
         btn.classList.toggle('is-connected', connected);
         btn.setAttribute('aria-pressed', String(connected));
+        btn.disabled = !connected && !configured;
+        if (btn.classList.contains('connect-pill-btn')) {
+          btn.textContent = connected ? 'Connected' : configured ? 'Connect' : 'Soon';
+        }
         const kindLabel = info.token_kind === 'long_lived_60d'
           ? '60-day token'
           : info.token_kind === 'auto_refresh_offline' || info.token_kind === 'auto_refresh_session'
@@ -1024,10 +1314,20 @@ function setupOAuthButtons() {
           : 'connected';
         btn.setAttribute(
           'aria-label',
-          connected ? `${p} connected (${kindLabel}, click to disconnect)` : `Login to ${p}`
+          connected
+            ? `${p} connected (${kindLabel}, click to disconnect)`
+            : configured
+            ? `Connect ${p}`
+            : `${p} not yet enabled on this server`
         );
-        btn.title = connected ? `${p}: ${info.account || 'connected'} (${kindLabel})` : `Login to ${p}`;
+        btn.title = connected
+          ? `${p}: ${info.account || 'connected'} (${kindLabel})`
+          : configured
+          ? `Connect ${p}`
+          : `${p} sign-in is not configured on this server yet`;
       }
+      const countEl = document.getElementById('connected-apps-count');
+      if (countEl) countEl.textContent = `${connectedTotal} connected`;
     } catch {
       // Ignore offline status check failure
     }
@@ -1061,7 +1361,7 @@ function setupOAuthButtons() {
       if (msgEl) {
         msgEl.textContent = ev.data.ok
           ? `${ev.data.provider} connected!`
-          : `${ev.data.provider} sign-in did not complete.`;
+          : (ev.data.detail || `${ev.data.provider} sign-in did not complete.`);
       }
       loadFeed();
     }
@@ -1143,6 +1443,7 @@ function setupOAuthButtons() {
         return;
       }
 
+      if (btn.disabled) return;
       // Take the user directly to the app's login popup (/api/oauth/{provider}/connect)
       openPopupAuth(provider);
     });
@@ -1151,156 +1452,107 @@ function setupOAuthButtons() {
   refreshConnectionIcons();
 }
 
+function updateFactTemperatureUI(val) {
+  const score = Math.max(0, Math.min(90, Number(val || 0)));
+  const out = document.getElementById('min-fact-out');
+  const pill = document.getElementById('fact-temp-pill');
+  const lbl = document.getElementById('fact-temp-label');
+  if (out) out.textContent = String(score);
+  let label = 'Open';
+  let color = '#3b82f6';
+  if (score >= 75) {
+    label = 'Verified';
+    color = '#ef4444';
+  } else if (score >= 55) {
+    label = 'High Signal';
+    color = '#f97316';
+  } else if (score >= 30) {
+    label = 'Balanced';
+    color = '#eab308';
+  } else if (score >= 10) {
+    label = 'Mild';
+    color = '#06b6d4';
+  }
+  if (lbl) lbl.textContent = label;
+  if (pill) pill.style.setProperty('--temp-color', color);
+}
+
 function setupWizard() {
   const dialog = document.getElementById('profile-dialog');
-  const progress = document.getElementById('profile-progress');
-  const save = document.getElementById('save-profile-btn');
-  const prevBtn = document.getElementById('wizard-prev-btn');
-  const skipBtn = document.getElementById('wizard-skip-btn');
-  const nextBtn = document.getElementById('wizard-next-btn');
-  setupNativeLanguagePicker();
+  const navItems = [...dialog.querySelectorAll('[data-settings-tab]')];
+  const panels = [...dialog.querySelectorAll('[data-profile-step]')];
+  const heading = document.getElementById('settings-section-heading');
+  const connectedCount = document.getElementById('connected-apps-count');
   setupOAuthButtons();
-  // Step '1' (Language) is the only primary preference; all other steps are optional & skippable
-  const order = ['1', '0', '2', '4', '3', '5', '6', '7'];
-  const optionalSet = new Set(['0', '2', '4', '3', '5', '6']);
-  const steps = order.map((id) => dialog.querySelector(`[data-profile-step="${id}"]`)).filter(Boolean);
-  let index = 0;
-  let timer = null;
-  const advance = (delay = 300) => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (index < steps.length - 1) {
-        index++;
-        render();
-      }
-    }, delay);
-  };
-  const review = () => {
-    const lang = document.getElementById('lang-select');
-    const query = document.getElementById('query-input');
-    const strict = document.getElementById('strictness-select').value;
-    const platforms = [...document.querySelectorAll('#platform-toggles input:checked')].map((x) => x.value);
-    const cards = [
-      ['Language', LANGS[lang.value], 0],
-      ['Profile photo', state.prefs.profileImage ? 'Photo added' : 'Initials', 1],
-      ['Topic', query.value.trim() || 'Balanced mix', 2],
-      ['Sources', platforms.join(', ') || 'No platforms', 3],
-      ['Quality', strict, 4],
-      ['Accounts', 'Optional', 5],
-      ['AI keys', 'Optional', 6],
-    ];
-    const box = document.getElementById('profile-review');
-    box.replaceChildren(
-      ...cards.map(([label, value, edit]) => {
-        const card = el('button', { type: 'button', className: 'review-card' });
-        card.append(
-          el('span', { className: 'review-card__label', textContent: label }),
-          el('strong', { textContent: value }),
-          el('span', { className: 'review-card__edit', textContent: 'Edit' })
-        );
-        card.addEventListener('click', () => {
-          index = edit;
-          render();
-        });
-        return card;
-      })
-    );
-  };
-  const render = () => {
-    steps.forEach((s, i) => (s.hidden = i !== index));
-    const currentStepId = order[index];
-    const isLast = index === steps.length - 1;
-    const isOptional = optionalSet.has(currentStepId);
 
-    if (prevBtn) prevBtn.hidden = index === 0;
-    if (skipBtn) skipBtn.hidden = !isOptional;
-    if (nextBtn) nextBtn.hidden = isLast || isOptional;
-    if (save) {
-      save.hidden = false; // Always allow frictionless Done/Apply from any step
-      save.textContent = isLast ? 'Apply Profile' : 'Done';
-    }
+  const titles = [
+    () => t('profile.stepAppearance'),
+    () => t('profile.stepFeed'),
+    () => t('profile.stepAccounts'),
+  ];
+  let activeIndex = 0;
 
-    progress.replaceChildren(
-      ...steps.map((_, i) => {
-        const b = el('button', {
-          type: 'button',
-          className: `progress-node${i === index ? ' is-active' : ''}${i < index ? ' is-complete' : ''}`,
-          textContent: i < index ? '✓' : i === steps.length - 1 ? '◎' : String(i + 1),
-          'aria-label': `Step ${i + 1}`,
-        });
-        b.addEventListener('click', () => {
-          index = i;
-          render();
-        });
-        return b;
-      })
-    );
-    if (isLast) review();
+  const selectTab = (i) => {
+    activeIndex = Math.max(0, Math.min(panels.length - 1, i));
+    panels.forEach((p, idx) => (p.hidden = idx !== activeIndex));
+    navItems.forEach((btn, idx) => {
+      const on = idx === activeIndex;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+    if (heading) heading.textContent = titles[activeIndex]?.() || 'Settings';
+    if (connectedCount) connectedCount.hidden = activeIndex !== 2;
   };
 
-  prevBtn?.addEventListener('click', () => {
-    clearTimeout(timer);
-    if (index > 0) {
-      index--;
-      render();
-    }
+  navItems.forEach((btn, idx) => {
+    btn.addEventListener('click', () => selectTab(idx));
   });
-  const stepForward = () => {
-    clearTimeout(timer);
-    if (index < steps.length - 1) {
-      index++;
-      render();
-    }
-  };
-  skipBtn?.addEventListener('click', stepForward);
-  nextBtn?.addEventListener('click', stepForward);
 
-  document.getElementById('lang-select').addEventListener('change', () => advance(180));
-  document.getElementById('profile-picture-input').addEventListener('change', () => advance(260));
-  const query = document.getElementById('query-input');
-  query.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      advance(120);
-    }
-  });
-  for (const radio of dialog.querySelectorAll('input[name="strictness"]')) {
+  for (const radio of dialog.querySelectorAll('input[name="theme"]')) {
     radio.addEventListener('change', () => {
-      document.getElementById('strictness-select').value = radio.value;
-      advance(240);
+      applyTheme(radio.value);
     });
   }
-  dialog._setWizardStep = (i) => {
-    index = i;
-    render();
-  };
-  render();
+  for (const radio of dialog.querySelectorAll('input[name="strictness"]')) {
+    radio.addEventListener('change', () => {
+      const strictInput = document.getElementById('strictness-select');
+      if (strictInput) strictInput.value = radio.value;
+      const range = document.getElementById('min-fact-range');
+      if (range) {
+        const presetMap = { relaxed: 0, balanced: 45, strict: 75 };
+        if (radio.value in presetMap) {
+          range.value = String(presetMap[radio.value]);
+          updateFactTemperatureUI(range.value);
+        }
+      }
+    });
+  }
+  dialog._setWizardStep = (i) => selectTab(i);
+  selectTab(0);
 }
 
 function syncProfile() {
   const p = state.prefs;
-  document.getElementById('lang-select').value = p.targetLanguage || 'en';
+  applyTheme(p.theme || 'system');
   const headerLang = document.getElementById('header-lang-select');
-  if (headerLang) headerLang.value = p.targetLanguage || 'en';
-  document.getElementById('query-input').value = p.query || '';
-  document.getElementById('strictness-select').value = p.strictness || 'balanced';
+  if (headerLang) headerLang.value = p.targetLanguage || detectBrowserLanguage();
+  const strictInput = document.getElementById('strictness-select');
+  if (strictInput) strictInput.value = p.strictness || 'balanced';
   document.getElementById('min-fact-range').value = p.minFactScore || 0;
-  document.getElementById('min-fact-out').textContent = p.minFactScore || 0;
+  updateFactTemperatureUI(p.minFactScore || 0);
   document.getElementById('include-demo-chk').checked = p.includeDemo;
   document.getElementById('include-live-chk').checked = p.includeLive;
   const selected = new Set(p.platforms);
   document.querySelectorAll('#platform-toggles input').forEach((x) => (x.checked = selected.has(x.value)));
-  for (const r of document.querySelectorAll('input[name="strictness"]')) r.checked = r.value === p.strictness;
-
-  document.getElementById('key-gemini').value = state.config.gemini_api_key || '';
-  document.getElementById('key-openai').value = state.config.openai_api_key || '';
-  document.getElementById('key-gtranslate').value = state.config.google_translate_api_key || '';
-  document.getElementById('key-meta').value = state.config.meta_access_token || '';
+  for (const r of document.querySelectorAll('input[name="strictness"]')) r.checked = r.value === (p.strictness || 'balanced');
+  for (const r of document.querySelectorAll('input[name="theme"]')) r.checked = r.value === (p.theme || 'system');
 
   const img = document.getElementById('profile-avatar-img');
   const fallback = img?.parentElement?.querySelector('.profile-avatar__fallback');
   const preview = document.getElementById('profile-preview-img');
   const pf = document.getElementById('profile-preview-fallback');
+  const removeAvatarBtn = document.getElementById('remove-profile-picture-btn');
+  if (removeAvatarBtn) removeAvatarBtn.hidden = !p.profileImage;
   for (const [elImg, elFallback] of [
     [img, fallback],
     [preview, pf],
@@ -1426,7 +1678,8 @@ function setupKeyboardShortcuts() {
   });
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
+  await initLocale(state.prefs.targetLanguage);
   setupHeaderLanguage();
   setupTabs();
   setupCompose();
@@ -1436,17 +1689,35 @@ document.addEventListener('DOMContentLoaded', () => {
   setupSubtleFeedNav();
   setupKeyboardShortcuts();
 
+  document.addEventListener('pointerdown', (e) => {
+    if (activeActionsCard && !activeActionsCard.contains(e.target)) {
+      setCardActionsOpen(activeActionsCard, false);
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && activeActionsCard) {
+      setCardActionsOpen(activeActionsCard, false);
+    }
+  });
+
   const dialog = document.getElementById('profile-dialog');
   document.getElementById('open-profile-btn').addEventListener('click', () => {
     syncProfile();
     dialog._setWizardStep?.(0);
     dialog.showModal();
   });
-  document.getElementById('close-profile-btn').addEventListener('click', () => dialog.close());
+  document.getElementById('close-profile-btn').addEventListener('click', () => {
+    applyTheme(state.prefs.theme || 'system');
+    dialog.close();
+  });
+  dialog.addEventListener('cancel', () => applyTheme(state.prefs.theme || 'system'));
   document.getElementById('min-fact-range').addEventListener('input', (e) => {
-    document.getElementById('min-fact-out').textContent = e.target.value;
+    updateFactTemperatureUI(e.target.value);
   });
 
+  document.getElementById('change-avatar-btn')?.addEventListener('click', () => {
+    document.getElementById('profile-picture-input')?.click();
+  });
   document.getElementById('profile-picture-input').addEventListener('change', (e) => {
     const f = e.target.files?.[0];
     if (!f || f.size > 2 * 1024 * 1024) return;
@@ -1462,16 +1733,17 @@ document.addEventListener('DOMContentLoaded', () => {
     syncProfile();
   });
   document.getElementById('reset-profile-btn').addEventListener('click', () => {
-    savePrefs({ ...DEFAULT_PREFS });
+    savePrefs({ ...DEFAULT_PREFS, targetLanguage: detectBrowserLanguage(), theme: 'system' });
     saveConfig({});
     syncProfile();
     dialog._setWizardStep?.(0);
   });
   document.getElementById('profile-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    const chosenTheme = dialog.querySelector('input[name="theme"]:checked')?.value || 'system';
     savePrefs({
-      query: document.getElementById('query-input').value.trim(),
-      targetLanguage: document.getElementById('lang-select').value,
+      ...state.prefs,
+      theme: chosenTheme,
       strictness: document.getElementById('strictness-select').value,
       minFactScore: Number(document.getElementById('min-fact-range').value),
       includeDemo: document.getElementById('include-demo-chk').checked,
@@ -1479,20 +1751,9 @@ document.addEventListener('DOMContentLoaded', () => {
       platforms: [...document.querySelectorAll('#platform-toggles input:checked')].map((x) => x.value),
       profileImage: state.prefs.profileImage || '',
     });
-    saveConfig({
-      gemini_api_key: document.getElementById('key-gemini').value.trim() || null,
-      openai_api_key: document.getElementById('key-openai').value.trim() || null,
-      google_translate_api_key: document.getElementById('key-gtranslate').value.trim() || null,
-      meta_access_token: document.getElementById('key-meta').value.trim() || null,
-    });
     syncProfile();
     dialog.close();
     loadFeed();
-  });
-  document.getElementById('theme-toggle-btn').addEventListener('click', () => {
-    const root = document.documentElement;
-    const dark = root.dataset.theme === 'dark' || (!root.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
-    root.dataset.theme = dark ? 'light' : 'dark';
   });
 
   loadFeed();

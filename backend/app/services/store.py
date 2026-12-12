@@ -100,6 +100,18 @@ def init_db() -> None:
                 client_secret TEXT NOT NULL DEFAULT '',
                 redirect_uri TEXT NOT NULL DEFAULT ''
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS oauth_states (
+                state TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            );
             """
         )
 
@@ -566,3 +578,82 @@ def get_oauth_app_config(provider: str) -> Optional[Dict[str, str]]:
         "client_secret": row["client_secret"],
         "redirect_uri": row["redirect_uri"],
     }
+
+
+def delete_oauth_app_config(provider: str) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM oauth_app_configs WHERE provider = ?", (provider,))
+
+
+def get_app_setting(key: str) -> Optional[str]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return None
+    return str(row["value"])
+
+
+def set_app_setting(key: str, value: str) -> None:
+    init_db()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, now_iso),
+        )
+
+
+def delete_app_setting(key: str) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM app_settings WHERE key = ?", (key,))
+
+
+def list_app_settings() -> Dict[str, str]:
+    init_db()
+    with _connect() as conn:
+        rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
+    return {str(r["key"]): str(r["value"]) for r in rows}
+
+
+def get_db_path() -> Path:
+    return _db_path()
+
+
+def save_oauth_state(state: str, payload: Dict[str, Any], expires_at: float) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO oauth_states (state, payload, expires_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(state) DO UPDATE SET
+                payload = excluded.payload,
+                expires_at = excluded.expires_at
+            """,
+            (state, json.dumps(payload), float(expires_at)),
+        )
+
+
+def pop_oauth_state(state: str, now: float) -> Optional[Dict[str, Any]]:
+    init_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM oauth_states WHERE expires_at <= ?", (float(now),))
+        row = conn.execute("SELECT payload, expires_at FROM oauth_states WHERE state = ?", (state,)).fetchone()
+        if not row:
+            return None
+        conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
+        if float(row["expires_at"]) <= float(now):
+            return None
+        try:
+            return json.loads(row["payload"])
+        except Exception:
+            return None

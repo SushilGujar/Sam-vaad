@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Samvad Admin — App Configuration</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=35" />
+</head>
+<body class="admin-body">
+  <div id="admin-toast" class="admin-toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Auth Gate (Login / First-Time Local Bootstrap / Production Locked) -->
+  <main id="admin-auth-view" class="admin-auth-shell" hidden>
+    <section class="admin-auth-card" aria-labelledby="admin-auth-title">
+      <div class="admin-auth-brand">
+        <a href="/" class="admin-back-link">← Back to Samvad</a>
+        <span class="admin-badge">Admin</span>
+      </div>
+      <h1 id="admin-auth-title" class="admin-auth-title">Sign in to Admin</h1>
+      <p id="admin-auth-subtitle" class="admin-auth-subtitle">
+        Manage app-level AI engines, OAuth credentials, and server configuration.
+      </p>
+
+      <div id="admin-locked-notice" class="admin-notice admin-notice--warn" hidden>
+        <strong>Admin password not configured</strong>
+        <p>
+          For security, initial password setup is disabled on public hosts.
+          Set <code>ADMIN_PASSWORD</code> in your Railway service variables and redeploy, then reload this page.
+        </p>
+      </div>
+
+      <form id="admin-login-form" class="admin-auth-form" hidden>
+        <label class="admin-field">
+          <span class="admin-field-label">Admin Password</span>
+          <div class="admin-input-wrap">
+            <input
+              id="admin-login-password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Enter admin password"
+              required
+            />
+            <button type="button" class="admin-eye-btn" data-toggle-secret="admin-login-password" aria-label="Show password">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </label>
+        <p id="admin-login-error" class="admin-error" role="alert" hidden></p>
+        <button id="admin-login-submit" type="submit" class="admin-btn admin-btn--primary admin-btn--full">
+          Sign in
+        </button>
+      </form>
+
+      <form id="admin-bootstrap-form" class="admin-auth-form" hidden>
+        <label class="admin-field">
+          <span class="admin-field-label">Create Admin Password</span>
+          <div class="admin-input-wrap">
+            <input
+              id="admin-bootstrap-password"
+              type="password"
+              autocomplete="new-password"
+              placeholder="Minimum 8 characters"
+              minlength="8"
+              required
+            />
+            <button type="button" class="admin-eye-btn" data-toggle-secret="admin-bootstrap-password" aria-label="Show password">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </label>
+        <label class="admin-field">
+          <span class="admin-field-label">Confirm Password</span>
+          <div class="admin-input-wrap">
+            <input
+              id="admin-bootstrap-confirm"
+              type="password"
+              autocomplete="new-password"
+              placeholder="Re-enter password"
+              minlength="8"
+              required
+            />
+            <button type="button" class="admin-eye-btn" data-toggle-secret="admin-bootstrap-confirm" aria-label="Show password">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </label>
+        <p id="admin-bootstrap-error" class="admin-error" role="alert" hidden></p>
+        <button id="admin-bootstrap-submit" type="submit" class="admin-btn admin-btn--primary admin-btn--full">
+          Set Password &amp; Continue
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Authenticated Admin Console -->
+  <div id="admin-app-view" class="admin-shell" hidden>
+    <aside class="admin-sidebar" aria-label="Admin sections">
+      <div class="admin-sidebar-top">
+        <div class="admin-brand-row">
+          <a href="/" class="admin-brand-name">Samvad</a>
+          <span class="admin-badge">Admin</span>
+        </div>
+
+        <nav class="admin-nav" aria-label="Configuration categories">
+          <button type="button" class="admin-nav-item is-active" data-admin-tab="ai" aria-current="page">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+            </svg>
+            <span>AI &amp; Translation</span>
+          </button>
+          <button type="button" class="admin-nav-item" data-admin-tab="oauth">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+            <span>OAuth Apps</span>
+          </button>
+          <button type="button" class="admin-nav-item" data-admin-tab="general">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+            </svg>
+            <span>General &amp; Health</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="admin-sidebar-footer">
+        <a href="/" class="admin-sidebar-link">← Back to Feed</a>
+        <button id="admin-logout-btn" type="button" class="admin-sidebar-link admin-logout-btn">Sign out</button>
+      </div>
+    </aside>
+
+    <main class="admin-content">
+      <!-- Panel: AI & Translation -->
+      <section class="admin-panel" data-admin-panel="ai">
+        <header class="admin-panel-header">
+          <div>
+            <h1>AI &amp; Translation</h1>
+            <p class="admin-panel-lead">
+              Server-side API keys powering fact verification and multi-language translation. Secrets are write-only and stored in the backend database.
+            </p>
+          </div>
+        </header>
+
+        <div id="admin-ai-list" class="admin-section-stack"></div>
+      </section>
+
+      <!-- Panel: OAuth Apps -->
+      <section class="admin-panel" data-admin-panel="oauth" hidden>
+        <header class="admin-panel-header">
+          <div>
+            <h1>OAuth Apps</h1>
+            <p class="admin-panel-lead">
+              Configure developer app credentials once here so end users can connect Threads, Meta, and X with one click.
+            </p>
+          </div>
+        </header>
+
+        <div id="admin-oauth-list" class="admin-section-stack"></div>
+      </section>
+
+      <!-- Panel: General & Health -->
+      <section class="admin-panel" data-admin-panel="general" hidden>
+        <header class="admin-panel-header">
+          <div>
+            <h1>General &amp; Health</h1>
+            <p class="admin-panel-lead">
+              Canonical URL for OAuth callbacks, storage status, connector readiness, and admin access.
+            </p>
+          </div>
+        </header>
+
+        <div id="admin-general-body" class="admin-section-stack"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/assets/admin.js?v=35"></script>
+</body>
+</html>

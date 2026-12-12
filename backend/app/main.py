@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import html
+import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas import (
     AIConfig,
@@ -23,6 +25,22 @@ from app.schemas import (
     TranslateRequest,
     TranslateResponse,
     ViewPostRequest,
+)
+from app.services.admin import (
+    ADMIN_COOKIE_NAME,
+    SESSION_TTL_SECONDS,
+    admin_password_source,
+    apply_admin_config_updates,
+    bootstrap_admin_password,
+    create_session_token,
+    get_admin_config_snapshot,
+    hydrate_env_from_store,
+    is_admin_configured,
+    is_local_host,
+    test_ai_engine,
+    update_admin_password,
+    verify_admin_password,
+    verify_session_token,
 )
 from app.services.connectors import get_curated_demo_posts
 from app.services.dedup import canonicalize_text, deduplicate_posts
@@ -41,6 +59,7 @@ from app.services.pipeline import process_feed
 from app.services.store import (
     add_community_note,
     create_user_post,
+    delete_oauth_app_config,
     endorse_post,
     get_oauth_app_config,
     ingest_synced_posts,
@@ -52,7 +71,7 @@ from app.services.store import (
     toggle_follow,
     wake_post,
 )
-from app.services.translator import SUPPORTED_LANGUAGES, translate_text
+from app.services.translator import SUPPORTED_LANGUAGES, _TRANSLATION_CACHE, translate_text
 
 load_dotenv(override=True)
 
@@ -136,6 +155,7 @@ async def api_settings_status(cfg: AIConfig) -> Dict[str, bool]:
 @app.on_event("startup")
 def _startup_init() -> None:
     init_db()
+    hydrate_env_from_store()
 
 
 @app.post("/api/posts/compose")
@@ -259,20 +279,27 @@ def _oauth_popup_response(provider: str, ok: bool, detail: str = "") -> HTMLResp
     status_key = "oauth" if ok else "oauth_error"
     status_val = f"{provider}_connected" if ok else f"{provider}_failed"
     msg = detail or ("Connected! You can close this window." if ok else "Authentication failed.")
+    safe_msg_html = html.escape(msg)
+    payload_json = json.dumps({"type": "samvad_oauth_done", "provider": provider, "ok": bool(ok), "detail": msg})
+    close_stmt = "window.close();" if ok else ""
+    close_btn_html = "" if ok else '<p style="margin-top:16px;"><button id="close-btn" type="button" style="padding:8px 20px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-weight:600;">Close</button></p>'
     html_doc = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Samvad Auth</title></head>
-<body style="font-family:system-ui,sans-serif;padding:24px;text-align:center;">
-<p>{msg}</p>
+<body style="font-family:system-ui,sans-serif;padding:24px;max-width:440px;margin:28px auto;text-align:center;line-height:1.5;">
+<p>{safe_msg_html}</p>
+{close_btn_html}
 <script>
+const btn = document.getElementById("close-btn");
+if (btn) btn.addEventListener("click", () => window.close());
 try {{
   if (window.opener) {{
-    window.opener.postMessage({{ type: "samvad_oauth_done", provider: "{provider}", ok: {str(ok).lower()} }}, "*");
-    window.close();
-  }} else {{
+    window.opener.postMessage({payload_json}, "*");
+    {close_stmt}
+  }} else if ({str(ok).lower()}) {{
     window.location.replace("/?{status_key}={status_val}");
   }}
 }} catch (e) {{
-  window.location.replace("/?{status_key}={status_val}");
+  if ({str(ok).lower()}) window.location.replace("/?{status_key}={status_val}");
 }}
 </script></body></html>"""
     return HTMLResponse(html_doc)
@@ -280,60 +307,23 @@ try {{
 
 def _oauth_setup_popup_html(provider: str, reason: str) -> HTMLResponse:
     safe_prov = re.sub(r"[^a-z]", "", provider.lower())
-    base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
-    cb_provider = "meta" if safe_prov in {"facebook", "instagram", "meta"} else safe_prov
-    callback_url = f"{base}/api/oauth/{cb_provider}/callback"
+    label = "X" if safe_prov == "x" else safe_prov.title()
     doc = f"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Connect {safe_prov.title()} · Samvad</title>
+<html><head><meta charset="utf-8"><title>Connect {label} · Samvad</title>
 <style>
-body{{font-family:system-ui,-apple-system,sans-serif;max-width:460px;margin:24px auto;padding:0 16px;line-height:1.5;color:#0f172a;background:#f8fafc;}}
-@media(prefers-color-scheme:dark){{body{{color:#f1f5f9;background:#0b101b;}}input,button{{background:#131b2c;color:#f1f5f9;border-color:#334155;}}}}
-.card{{border:1px solid #cbd5e1;border-radius:12px;padding:18px;margin-bottom:16px;}}
-label{{display:block;font-size:13px;font-weight:600;margin:10px 0 4px;}}
-input{{width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid #94a3b8;border-radius:8px;}}
-button{{margin-top:12px;width:100%;padding:10px;border:0;border-radius:8px;background:#1d4ed8;color:#fff;font-weight:700;cursor:pointer;}}
-code{{font-size:12px;word-break:break-all;}}
+body{{font-family:system-ui,-apple-system,sans-serif;max-width:420px;margin:40px auto;padding:0 16px;line-height:1.5;color:#0f172a;background:#f8fafc;}}
+@media(prefers-color-scheme:dark){{body{{color:#f1f5f9;background:#0b101b;}}.card{{border-color:#2c3a57;background:#131b2c;}}}}
+.card{{border:1px solid #cbd5e1;border-radius:14px;padding:22px;background:#fff;text-align:center;}}
+button{{margin-top:14px;padding:9px 22px;border:0;border-radius:999px;background:#1d4ed8;color:#fff;font-weight:600;cursor:pointer;}}
 </style></head>
 <body>
   <div class="card">
-    <h2 style="margin:0 0 6px;">Login to {safe_prov.title()}</h2>
-    <p style="margin:0 0 10px;font-size:13px;opacity:.8;">{reason}. Enter your App Client ID &amp; Secret once to redirect straight to {safe_prov.title()} login and secure a long-lived token (callback: <code>{callback_url}</code>).</p>
-    <form method="post" action="/api/oauth/{safe_prov}/app-config">
-      <label for="cid">{"OAuth 2.0 Client ID (under Keys & Tokens → OAuth 2.0, NOT Consumer API Key)" if safe_prov == "x" else "Client / App ID"}</label>
-      <input id="cid" name="client_id" required placeholder="{"OAuth 2.0 Client ID" if safe_prov == "x" else "App ID"}">
-      <label for="csec">{"OAuth 2.0 Client Secret" if safe_prov == "x" else "Client / App Secret"}</label>
-      <input id="csec" name="client_secret" type="password" placeholder="App Secret">
-      <label for="ruri">Redirect / Callback URI (must match Developer Portal exactly)</label>
-      <input id="ruri" name="redirect_uri" value="{callback_url}">
-      <button type="submit">Continue to {safe_prov.title()} Login →</button>
-    </form>
-  </div>
-  <div class="card">
-    <h3 style="margin:0 0 6px;font-size:15px;">Or save a long-lived user token directly</h3>
-    <form id="tok-form">
-      <label for="tok">Access Token</label>
-      <input id="tok" type="password" required placeholder="Paste personal user token...">
-      <button type="submit">Save Long-Lived Token</button>
-    </form>
-    <p id="tok-msg" style="font-size:13px;margin:8px 0 0;"></p>
+    <h2 style="margin:0 0 8px;">{label} isn't available yet</h2>
+    <p style="margin:0;font-size:14px;opacity:.78;">{label} sign-in hasn't been enabled on this Samvad server yet. Check back soon.</p>
+    <button type="button" id="close-btn">Close</button>
   </div>
 <script>
-document.getElementById('tok-form').addEventListener('submit', async (e) => {{
-  e.preventDefault();
-  const r = await fetch('/api/oauth/{safe_prov}/token', {{
-    method: 'POST',
-    headers: {{'Content-Type': 'application/json'}},
-    body: JSON.stringify({{access_token: document.getElementById('tok').value.trim(), account: '{safe_prov}-user'}})
-  }});
-  const msg = document.getElementById('tok-msg');
-  if (!r.ok) {{ msg.textContent = 'Failed to save token.'; return; }}
-  if (window.opener) {{
-    window.opener.postMessage({{type:'samvad_oauth_done', provider:'{safe_prov}', ok:true}}, window.location.origin);
-    window.close();
-  }} else {{
-    msg.textContent = 'Saved! You can close this tab.';
-  }}
-}});
+document.getElementById('close-btn').addEventListener('click', () => window.close());
 </script></body></html>"""
     return HTMLResponse(doc)
 
@@ -356,6 +346,9 @@ async def oauth_set_app_config(
     client_secret: str = Form(""),
     redirect_uri: str = Form(""),
 ):
+    public_base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000")
+    if "localhost" not in public_base and "127.0.0.1" not in public_base:
+        raise HTTPException(status_code=403, detail="OAuth app configuration is managed via server environment variables.")
     cid = client_id.strip()
     csec = client_secret.strip()
     if provider == "x":
@@ -414,47 +407,63 @@ async def oauth_save_token(provider: str, req: TokenConnectRequest) -> Dict[str,
 
 
 @app.get("/api/oauth/x/callback")
-async def oauth_x_callback(code: str = "", state: str = "", error: str = ""):
+async def oauth_x_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
     if error:
-        return _oauth_popup_response("x", False, "X authorization denied.")
+        reason = f"X authorization denied: {error_description or error}"
+        return _oauth_popup_response("x", False, reason)
     try:
         await exchange_authorization("x", code, state)
         return _oauth_popup_response("x", True, "X connected!")
-    except ValueError:
-        return _oauth_popup_response("x", False, "X OAuth exchange failed.")
+    except ValueError as exc:
+        return _oauth_popup_response("x", False, str(exc) or "X OAuth exchange failed.")
 
 
 @app.get("/api/oauth/meta/callback")
-async def oauth_meta_callback(code: str = "", state: str = "", error: str = ""):
+async def oauth_meta_callback(
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    error_description: str = "",
+    error_message: str = "",
+):
     if error:
-        return _oauth_popup_response("meta", False, "Meta authorization denied.")
+        reason = f"Meta authorization failed: {error_description or error_message or error}"
+        return _oauth_popup_response("meta", False, reason)
     try:
         await exchange_authorization("meta", code, state)
         return _oauth_popup_response("meta", True, "Meta connected!")
-    except ValueError:
-        return _oauth_popup_response("meta", False, "Meta OAuth exchange failed.")
+    except ValueError as exc:
+        return _oauth_popup_response("meta", False, str(exc) or "Meta OAuth exchange failed.")
 
 
 @app.get("/api/oauth/threads/callback")
-async def oauth_threads_callback(code: str = "", state: str = "", error: str = ""):
+async def oauth_threads_callback(
+    code: str = "",
+    state: str = "",
+    error: str = "",
+    error_description: str = "",
+    error_message: str = "",
+):
     if error:
-        return _oauth_popup_response("threads", False, "Threads authorization denied.")
+        reason = f"Threads authorization failed: {error_description or error_message or error}"
+        return _oauth_popup_response("threads", False, reason)
     try:
         await exchange_authorization("threads", code, state)
         return _oauth_popup_response("threads", True, "Threads connected!")
-    except ValueError:
-        return _oauth_popup_response("threads", False, "Threads OAuth exchange failed.")
+    except ValueError as exc:
+        return _oauth_popup_response("threads", False, str(exc) or "Threads OAuth exchange failed.")
 
 
 @app.get("/api/oauth/mastodon/callback")
-async def oauth_mastodon_callback(code: str = "", state: str = "", error: str = ""):
+async def oauth_mastodon_callback(code: str = "", state: str = "", error: str = "", error_description: str = ""):
     if error:
-        return _oauth_popup_response("mastodon", False, "Mastodon authorization denied.")
+        reason = f"Mastodon authorization denied: {error_description or error}"
+        return _oauth_popup_response("mastodon", False, reason)
     try:
         await exchange_authorization("mastodon", code, state)
         return _oauth_popup_response("mastodon", True, "Mastodon connected!")
-    except ValueError:
-        return _oauth_popup_response("mastodon", False, "Mastodon OAuth exchange failed.")
+    except ValueError as exc:
+        return _oauth_popup_response("mastodon", False, str(exc) or "Mastodon OAuth exchange failed.")
 
 
 @app.get("/api/connectors/status")
@@ -478,11 +487,22 @@ async def api_connectors_status() -> Dict[str, object]:
         },
         "reddit": {"mode": "public-json+atom-fallback", "ready": True, "oauth_configured": True},
         "rss": {"mode": "public-rss+atom", "ready": True, "oauth_configured": True},
+        "meta": {
+            "mode": "oauth-or-token",
+            "ready": has_meta_token or any(
+                bool(oauth.get(p, {}).get("connected")) for p in ("meta", "facebook", "instagram", "threads")
+            ),
+            "connected": any(
+                bool(oauth.get(p, {}).get("connected")) for p in ("meta", "facebook", "instagram", "threads")
+            ),
+            "oauth_configured": bool(os.getenv("META_APP_ID") or get_oauth_app_config("meta")),
+            "threads_oauth_configured": bool(os.getenv("THREADS_APP_ID") or get_oauth_app_config("threads")),
+        },
         "threads": {
             "mode": "oauth-or-token",
             "ready": has_meta_token or bool(oauth.get("threads", {}).get("connected")),
             "connected": bool(oauth.get("threads", {}).get("connected")),
-            "oauth_configured": bool(os.getenv("THREADS_APP_ID") or os.getenv("META_APP_ID") or get_oauth_app_config("threads")),
+            "oauth_configured": bool(os.getenv("THREADS_APP_ID") or get_oauth_app_config("threads")),
         },
         "facebook": {
             "mode": "oauth-or-token",
@@ -515,12 +535,175 @@ async def oauth_disconnect(provider: str) -> Dict[str, bool]:
     return {"disconnected": True}
 
 
+# ---------------------------------------------------------------------------
+# Admin Module API (App-level configuration & key verification)
+# ---------------------------------------------------------------------------
+
+class AdminLoginRequest(BaseModel):
+    password: str
+
+
+class AdminPasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class AdminConfigUpdateRequest(BaseModel):
+    values: Dict[str, Optional[str]] = Field(default_factory=dict)
+    clear: List[str] = Field(default_factory=list)
+
+
+class AdminTestAIRequest(BaseModel):
+    provider: str
+
+
+def _request_host(request: Request) -> str:
+    return (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc or "").strip()
+
+
+def _request_is_https(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    return proto == "https"
+
+
+def _is_admin_authenticated(request: Request) -> bool:
+    cookie_tok = request.cookies.get(ADMIN_COOKIE_NAME)
+    if verify_session_token(cookie_tok):
+        return True
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        if verify_admin_password(auth_header[7:].strip()):
+            return True
+    token_header = request.headers.get("x-admin-token", "")
+    if token_header and verify_admin_password(token_header):
+        return True
+    return False
+
+
+def _require_admin(request: Request) -> None:
+    if not _is_admin_authenticated(request):
+        raise HTTPException(status_code=401, detail="Admin authentication required.")
+
+
+def _set_admin_cookie(response: Response, request: Request) -> None:
+    token = create_session_token()
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        max_age=SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request),
+        path="/",
+    )
+
+
+@app.get("/api/admin/status")
+async def api_admin_status(request: Request) -> Dict[str, object]:
+    configured = is_admin_configured()
+    local = is_local_host(_request_host(request))
+    return {
+        "authenticated": _is_admin_authenticated(request),
+        "configured": configured,
+        "needs_setup": not configured,
+        "allow_bootstrap": (not configured) and local,
+        "password_source": admin_password_source(),
+        "is_local": local,
+    }
+
+
+@app.post("/api/admin/bootstrap")
+async def api_admin_bootstrap(req: AdminLoginRequest, request: Request, response: Response) -> Dict[str, object]:
+    if is_admin_configured():
+        raise HTTPException(status_code=400, detail="Admin password is already configured.")
+    if not is_local_host(_request_host(request)):
+        raise HTTPException(
+            status_code=403,
+            detail="Initial setup via UI is only allowed on localhost. Set ADMIN_PASSWORD in your deployment environment variables.",
+        )
+    try:
+        bootstrap_admin_password(req.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _set_admin_cookie(response, request)
+    return {"authenticated": True, "configured": True}
+
+
+@app.post("/api/admin/login")
+async def api_admin_login(req: AdminLoginRequest, request: Request, response: Response) -> Dict[str, object]:
+    if not is_admin_configured():
+        raise HTTPException(status_code=400, detail="Admin password is not configured yet.")
+    if not verify_admin_password(req.password):
+        raise HTTPException(status_code=401, detail="Invalid admin password.")
+    _set_admin_cookie(response, request)
+    return {"authenticated": True}
+
+
+@app.post("/api/admin/logout")
+async def api_admin_logout(response: Response) -> Dict[str, bool]:
+    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    return {"authenticated": False}
+
+
+@app.post("/api/admin/password")
+async def api_admin_change_password(req: AdminPasswordChangeRequest, request: Request) -> Dict[str, bool]:
+    _require_admin(request)
+    try:
+        update_admin_password(req.current_password, req.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"updated": True}
+
+
+@app.get("/api/admin/config")
+async def api_admin_get_config(request: Request) -> Dict[str, Any]:
+    _require_admin(request)
+    req_base = f"{'https' if _request_is_https(request) else request.url.scheme}://{_request_host(request)}"
+    snapshot = get_admin_config_snapshot(request_base_url=req_base)
+    snapshot["connectors"] = await api_connectors_status()
+    return snapshot
+
+
+@app.post("/api/admin/config")
+async def api_admin_update_config(req: AdminConfigUpdateRequest, request: Request) -> Dict[str, Any]:
+    _require_admin(request)
+    updated, cleared = apply_admin_config_updates(req.values, req.clear)
+
+    ai_keys = {"XAI_API_KEY", "GROK_MODEL", "GEMINI_API_KEY", "OPENAI_API_KEY", "GOOGLE_TRANSLATE_API_KEY"}
+    if ai_keys.intersection(updated) or ai_keys.intersection(cleared):
+        _TRANSLATION_CACHE.clear()
+
+    if "THREADS_APP_ID" in cleared:
+        delete_oauth_app_config("threads")
+    if "META_APP_ID" in cleared:
+        delete_oauth_app_config("meta")
+    if "X_CLIENT_ID" in cleared:
+        delete_oauth_app_config("x")
+
+    req_base = f"{'https' if _request_is_https(request) else request.url.scheme}://{_request_host(request)}"
+    snapshot = get_admin_config_snapshot(request_base_url=req_base)
+    snapshot["connectors"] = await api_connectors_status()
+    snapshot["updated_keys"] = updated
+    snapshot["cleared_keys"] = cleared
+    return snapshot
+
+
+@app.post("/api/admin/test-ai")
+async def api_admin_test_ai(req: AdminTestAIRequest, request: Request) -> Dict[str, Any]:
+    _require_admin(request)
+    return await test_ai_engine(req.provider)
+
+
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 if FRONTEND_DIR.exists():
     @app.middleware("http")
     async def disable_static_cache(request, call_next):
         response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/assets/"):
+        if (
+            request.url.path in {"/", "/admin"}
+            or request.url.path.startswith("/assets/")
+            or request.url.path.startswith("/api/admin/")
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -529,3 +712,7 @@ if FRONTEND_DIR.exists():
     @app.get("/")
     async def serve_index():
         return FileResponse(str(FRONTEND_DIR / "index.html"))
+
+    @app.get("/admin")
+    async def serve_admin():
+        return FileResponse(str(FRONTEND_DIR / "admin.html"))

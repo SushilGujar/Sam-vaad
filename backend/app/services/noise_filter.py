@@ -64,16 +64,19 @@ def evaluate_noise(
 
     raw = post.text.strip()
     clean_no_url = URL_RE.sub("", canonical_text).strip()
-    words = [w for w in re.findall(r"\b\w+\b", clean_no_url) if not w.startswith("#")]
+    hashtag_count = len(HASHTAG_RE.findall(raw))
+    clean_no_tags = HASHTAG_RE.sub("", clean_no_url).strip()
+    words = re.findall(r"\b\w+\b", clean_no_tags)
 
-    if not clean_no_url or EMOJI_ONLY_RE.match(clean_no_url) or len(words) < 5:
+    if not clean_no_tags or EMOJI_ONLY_RE.match(clean_no_tags) or len(words) < 5:
         score -= 55
         flags.append("low_information_density")
         reasons.append("Too brief or lacks substantive informational content")
 
-    hashtag_count = len(HASHTAG_RE.findall(raw))
-    if hashtag_count >= 5:
-        penalty = min(28, (hashtag_count - 3) * 6)
+    if hashtag_count >= 4:
+        penalty = min(36, (hashtag_count - 2) * 6)
+        if hashtag_count >= len(words):
+            penalty += 18
         score -= penalty
         flags.append("hashtag_stuffing")
         reasons.append(f"Excessive hashtag stuffing ({hashtag_count} tags)")

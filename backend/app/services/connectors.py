@@ -322,6 +322,68 @@ def _extract_bsky_facet_urls(record: Dict[str, Any]) -> List[str]:
     return urls
 
 
+def _clean_external_url(url: str) -> str:
+    raw = str(url or "").strip()
+    if not raw or not raw.startswith(("http://", "https://")):
+        return ""
+    try:
+        from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+        parts = urlsplit(raw)
+        if not parts.netloc or "." not in parts.netloc or parts.netloc.endswith("."):
+            return ""
+        drop_prefixes = ("utm_", "fbclid", "igshid", "mc_", "gclid", "ref")
+        kept = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=False) if not k.lower().startswith(drop_prefixes)]
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), ""))
+    except Exception:
+        return ""
+
+
+def _url_domain(url: str) -> str:
+    try:
+        from urllib.parse import urlsplit
+        host = (urlsplit(url).netloc or "").lower()
+        return host[4:] if host.startswith("www.") else host
+    except Exception:
+        return ""
+
+
+def _clean_mastodon_html(raw_html: str) -> Tuple[str, List[str]]:
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    ext_urls: List[str] = []
+
+    for a in list(soup.find_all("a", href=True)):
+        href = str(a.get("href") or "").strip()
+        classes = set(a.get("class") or [])
+        is_tag = "/tags/" in href or "hashtag" in classes
+        is_mention = "mention" in classes or a.get_text("", strip=True).startswith("@")
+        if href.startswith(("http://", "https://")) and not is_tag and not is_mention:
+            cleaned = _clean_external_url(href)
+            if cleaned and cleaned not in ext_urls:
+                ext_urls.append(cleaned)
+            # Remove fragmented URL anchor text (e.g. Flipboard/Mastodon invisible spans) from prose
+            a.decompose()
+
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+
+    paragraphs: List[str] = []
+    p_tags = soup.find_all("p")
+    if p_tags:
+        for p in p_tags:
+            chunk = p.get_text("", strip=False)
+            chunk = re.sub(r"[ \t]+", " ", chunk).strip()
+            if chunk:
+                paragraphs.append(chunk)
+        text = "\n\n".join(paragraphs)
+    else:
+        text = re.sub(r"[ \t]+", " ", soup.get_text("", strip=False)).strip()
+
+    # Strip Flipboard/ActivityPub syndication footers like "Posted into Politics @politics-BBCNews"
+    text = re.sub(r"(?:\n+|\s+)Posted\s+into\s+[^\n@]{1,80}@\s*[\w.-]+(?:@[\w.-]+)?\s*$", "", text, flags=re.I)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text, ext_urls
+
+
 def _extract_bsky_media(embed: Dict[str, Any]) -> List[Dict[str, Any]]:
     media: List[Dict[str, Any]] = []
     images = embed.get("images") or (embed.get("media") or {}).get("images") or []
@@ -334,6 +396,17 @@ def _extract_bsky_media(embed: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "thumbnail": image.get("thumb"),
                 "alt": image.get("alt") or "",
             })
+    ext = embed.get("external") or (embed.get("media") or {}).get("external") or {}
+    ext_uri = _clean_external_url(ext.get("uri") or "")
+    if ext_uri:
+        media.append({
+            "type": "link",
+            "url": ext_uri,
+            "title": (ext.get("title") or "").strip(),
+            "description": (ext.get("description") or "").strip(),
+            "thumbnail": ext.get("thumb") or "",
+            "domain": _url_domain(ext_uri),
+        })
     return media
 
 
@@ -488,19 +561,18 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                 reblog = item.get("reblog")
                 source_item = reblog or item
                 raw_html = source_item.get("content", "")
-                soup = BeautifulSoup(raw_html, "html.parser")
-                text = soup.get_text(" ", strip=True)
+                text, ext_urls = _clean_mastodon_html(raw_html)
+                card = source_item.get("card") or {}
+                card_url = _clean_external_url(card.get("url") or "")
+                if card_url and card_url not in ext_urls:
+                    ext_urls.insert(0, card_url)
+                if not text:
+                    text = (card.get("title") or card.get("description") or "").strip()
                 if not text:
                     continue
 
                 acct = source_item.get("account", {})
                 booster = item.get("account", {}) if reblog else {}
-
-                ext_urls = URL_RE.findall(text)
-                for a in soup.find_all("a", href=True):
-                    href = a["href"]
-                    if href.startswith("http") and "/tags/" not in href and href not in ext_urls:
-                        ext_urls.append(href)
 
                 masto_media = []
                 for attachment in source_item.get("media_attachments") or []:
@@ -513,6 +585,15 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                             "thumbnail": attachment.get("preview_url"),
                             "alt": attachment.get("description") or "",
                         })
+                if card_url and not any(m.get("type") == "link" for m in masto_media):
+                    masto_media.append({
+                        "type": "link",
+                        "url": card_url,
+                        "title": (card.get("title") or "").strip(),
+                        "description": (card.get("description") or "").strip(),
+                        "thumbnail": card.get("image") or "",
+                        "domain": _url_domain(card_url) or (card.get("provider_name") or "").strip(),
+                    })
                 media_type = masto_media[0]["type"] if len(masto_media) == 1 else ("mixed" if masto_media else "text")
                 results.append(
                     RawPost(

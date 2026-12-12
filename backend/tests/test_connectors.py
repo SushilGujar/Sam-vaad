@@ -325,7 +325,8 @@ class TestConnectors(unittest.TestCase):
                 try:
                     setup_page = client.get("/api/oauth/x/connect")
                     self.assertEqual(setup_page.status_code, 200)
-                    self.assertIn("Login to X", setup_page.text)
+                    self.assertIn("X isn't available yet", setup_page.text)
+                    self.assertNotIn("Client Secret", setup_page.text)
 
                     # Verify X app-config routes to x.com/i/oauth2/authorize with exact redirect_uri
                     x_cfg_resp = client.post(

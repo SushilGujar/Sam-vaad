@@ -357,7 +357,7 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             post_count=cnt,
             avg_fact_score=round(sum(topic_scores[topic]) / len(topic_scores[topic])),
         )
-        for topic, cnt in topic_counts.most_common(6)
+        for topic, cnt in topic_counts.most_common(12)
     ]
 
     avg_fact = (

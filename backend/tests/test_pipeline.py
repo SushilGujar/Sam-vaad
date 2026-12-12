@@ -123,7 +123,10 @@ class TestVerityFeedPipeline(unittest.TestCase):
         )
         self.assertEqual(src, "es")
         self.assertTrue(is_tr)
-        self.assertIn(engine, {"local-lexicon-engine", "google-web-translate", "gemini-2.5-flash", "gpt-4o-mini", "google-translate-v2"})
+        self.assertIn(
+            engine,
+            {"local-lexicon-engine", "google-web-translate", "mymemory-web-translate", "gemini-2.5-flash", "gpt-4o-mini", "grok-2", "grok-3-mini", "google-translate-v2"},
+        )
         self.assertIn("New report from the European Climate Observatory", translated)
 
     def test_end_to_end_pipeline_and_api(self) -> None:

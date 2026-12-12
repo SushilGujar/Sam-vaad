@@ -15,13 +15,61 @@ from app.services.store import (
     get_oauth_app_config,
     get_oauth_token_row,
     list_oauth_tokens,
+    pop_oauth_state,
+    save_oauth_state,
     upsert_oauth_token,
 )
 
-# Short-lived in-flight OAuth PKCE/CSRF state.
+# Short-lived in-flight OAuth PKCE/CSRF state (backed by SQLite so --reload / restarts don't drop flows).
 _PENDING: Dict[str, Dict[str, str]] = {}
 
 LONG_LIVED_60D_SECONDS = 60 * 24 * 3600
+
+
+def _store_pending(state: str, payload: Dict[str, str]) -> None:
+    _PENDING[state] = payload
+    try:
+        save_oauth_state(state, payload, float(payload.get("expires", time.time() + 600)))
+    except Exception:
+        pass
+
+
+def _pop_pending(state: str) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    item = _PENDING.pop(state, None)
+    if item is not None:
+        try:
+            pop_oauth_state(state, now)
+        except Exception:
+            pass
+        if float(item.get("expires", 0)) > now:
+            return item
+        return None
+    try:
+        return pop_oauth_state(state, now)
+    except Exception:
+        return None
+
+
+def _extract_oauth_error(resp: httpx.Response, fallback: str) -> str:
+    try:
+        body = resp.json()
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                msg = err.get("message") or err.get("error_user_msg") or err.get("type")
+                code = err.get("code")
+                if msg:
+                    return f"{fallback}: {msg}" + (f" (code {code})" if code else "")
+            desc = body.get("error_description") or body.get("detail") or body.get("message")
+            if desc:
+                return f"{fallback}: {desc}"
+            if isinstance(err, str) and err:
+                return f"{fallback}: {err}"
+    except Exception:
+        pass
+    snippet = (resp.text or "").strip()[:180]
+    return f"{fallback} (HTTP {resp.status_code}{': ' + snippet if snippet else ''})"
 
 
 def _cleanup() -> None:
@@ -198,7 +246,7 @@ def save_direct_token(
     if not tok:
         raise ValueError("Access token cannot be empty")
     expires_at = (time.time() + expires_in) if expires_in > 0 else 0.0
-    targets = ("facebook", "threads", "instagram") if provider == "meta" else (provider,)
+    targets = ("meta", "facebook", "threads", "instagram") if provider == "meta" else (provider,)
     for plat in targets:
         upsert_oauth_token(
             plat,
@@ -269,14 +317,17 @@ async def create_mastodon_authorization(
         raise ValueError(f"Could not register OAuth app on {host} (HTTP {app_resp.status_code})")
     app_data = app_resp.json()
     state = secrets.token_urlsafe(32)
-    _PENDING[state] = {
-        "provider": "mastodon",
-        "instance": host,
-        "client_id": app_data["client_id"],
-        "client_secret": app_data["client_secret"],
-        "redirect_uri": redirect_uri,
-        "expires": str(time.time() + 600),
-    }
+    _store_pending(
+        state,
+        {
+            "provider": "mastodon",
+            "instance": host,
+            "client_id": app_data["client_id"],
+            "client_secret": app_data["client_secret"],
+            "redirect_uri": redirect_uri,
+            "expires": str(time.time() + 600),
+        },
+    )
     params = urlencode({
         "client_id": app_data["client_id"],
         "scope": "read",
@@ -307,12 +358,15 @@ def create_authorization(
             raise ValueError("X_CLIENT_ID is not configured")
         verifier, challenge = _pkce()
         redirect_uri = (redirect_uri_override or stored_cfg.get("redirect_uri") or f"{base}/api/oauth/x/callback").strip()
-        _PENDING[state] = {
-            "provider": "x",
-            "verifier": verifier,
-            "redirect_uri": redirect_uri,
-            "expires": str(time.time() + 600),
-        }
+        _store_pending(
+            state,
+            {
+                "provider": "x",
+                "verifier": verifier,
+                "redirect_uri": redirect_uri,
+                "expires": str(time.time() + 600),
+            },
+        )
         params = urlencode(
             {
                 "response_type": "code",
@@ -328,15 +382,22 @@ def create_authorization(
         return f"https://x.com/i/oauth2/authorize?{params}", state
 
     if provider == "threads":
-        app_id = os.getenv("THREADS_APP_ID") or os.getenv("META_APP_ID", "")
+        stored_cfg = get_oauth_app_config("threads") or {}
+        app_id = (os.getenv("THREADS_APP_ID") or stored_cfg.get("client_id", "")).strip()
         if not app_id:
-            raise ValueError("THREADS_APP_ID (or META_APP_ID) is not configured")
-        redirect_uri = (redirect_uri_override or f"{base}/api/oauth/threads/callback").strip()
-        _PENDING[state] = {
-            "provider": "threads",
-            "redirect_uri": redirect_uri,
-            "expires": str(time.time() + 600),
-        }
+            raise ValueError(
+                "THREADS_APP_ID is not configured. Threads requires its own Threads App ID "
+                "(separate from META_APP_ID) from Meta Developers → Use cases → Access the Threads API → Settings."
+            )
+        redirect_uri = (redirect_uri_override or stored_cfg.get("redirect_uri") or f"{base}/api/oauth/threads/callback").strip()
+        _store_pending(
+            state,
+            {
+                "provider": "threads",
+                "redirect_uri": redirect_uri,
+                "expires": str(time.time() + 600),
+            },
+        )
         params = urlencode({
             "client_id": app_id,
             "redirect_uri": redirect_uri,
@@ -347,15 +408,19 @@ def create_authorization(
         return f"https://threads.net/oauth/authorize?{params}", state
 
     if provider in {"meta", "facebook", "instagram"}:
-        app_id = os.getenv("META_APP_ID", "")
+        stored_cfg = get_oauth_app_config("meta") or {}
+        app_id = (os.getenv("META_APP_ID") or stored_cfg.get("client_id", "")).strip()
         if not app_id:
             raise ValueError("META_APP_ID is not configured")
-        redirect_uri = (redirect_uri_override or f"{base}/api/oauth/meta/callback").strip()
-        _PENDING[state] = {
-            "provider": "meta",
-            "redirect_uri": redirect_uri,
-            "expires": str(time.time() + 600),
-        }
+        redirect_uri = (redirect_uri_override or stored_cfg.get("redirect_uri") or f"{base}/api/oauth/meta/callback").strip()
+        _store_pending(
+            state,
+            {
+                "provider": "meta",
+                "redirect_uri": redirect_uri,
+                "expires": str(time.time() + 600),
+            },
+        )
         meta_scopes = os.getenv("META_SCOPES", "public_profile").strip() or "public_profile"
         config_id = os.getenv("META_LOGIN_CONFIG_ID", "").strip()
         oauth_params = {
@@ -376,9 +441,9 @@ def create_authorization(
 
 async def exchange_authorization(provider: str, code: str, state: str) -> str:
     _cleanup()
-    pending = _PENDING.pop(state, None)
+    pending = _pop_pending(state)
     if not pending or pending.get("provider") != provider:
-        raise ValueError("Invalid or expired OAuth state")
+        raise ValueError("Invalid or expired OAuth state (try starting sign-in again)")
 
     base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
@@ -401,7 +466,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
                 },
             )
         if resp.status_code != 200:
-            raise ValueError("X OAuth token exchange failed")
+            raise ValueError(_extract_oauth_error(resp, "X OAuth token exchange failed"))
         data = resp.json()
         access_token = data["access_token"]
         refresh_token = data.get("refresh_token") or ""
@@ -425,9 +490,10 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
         return account
 
     if provider == "threads":
-        app_id = os.getenv("THREADS_APP_ID") or os.getenv("META_APP_ID", "")
-        app_secret = os.getenv("THREADS_APP_SECRET") or os.getenv("META_APP_SECRET", "")
-        redirect_uri = pending.get("redirect_uri") or f"{base}/api/oauth/threads/callback"
+        stored_cfg = get_oauth_app_config("threads") or {}
+        app_id = (os.getenv("THREADS_APP_ID") or stored_cfg.get("client_id", "")).strip()
+        app_secret = (os.getenv("THREADS_APP_SECRET") or stored_cfg.get("client_secret", "")).strip()
+        redirect_uri = pending.get("redirect_uri") or stored_cfg.get("redirect_uri") or f"{base}/api/oauth/threads/callback"
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 "https://graph.threads.net/oauth/access_token",
@@ -440,7 +506,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
                 },
             )
             if resp.status_code != 200:
-                raise ValueError("Threads OAuth token exchange failed")
+                raise ValueError(_extract_oauth_error(resp, "Threads OAuth token exchange failed"))
             data = resp.json()
             access_token = data["access_token"]
             expires_in = int(data.get("expires_in", 3600))
@@ -491,7 +557,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
                 },
             )
             if resp.status_code != 200:
-                raise ValueError("Mastodon OAuth token exchange failed")
+                raise ValueError(_extract_oauth_error(resp, "Mastodon OAuth token exchange failed"))
             access_token = resp.json()["access_token"]
             me_resp = await client.get(
                 f"https://{host}/api/v1/accounts/verify_credentials",
@@ -509,10 +575,11 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
         )
         return handle
 
-    # Meta (Facebook & Instagram): exchange short-lived OAuth token -> 60-day long-lived token
-    app_id = os.getenv("META_APP_ID", "")
-    app_secret = os.getenv("META_APP_SECRET", "")
-    redirect_uri = pending.get("redirect_uri") or f"{base}/api/oauth/meta/callback"
+    # Meta (Facebook, Instagram & Threads): exchange short-lived OAuth token -> 60-day long-lived token
+    stored_cfg = get_oauth_app_config("meta") or {}
+    app_id = (os.getenv("META_APP_ID") or stored_cfg.get("client_id", "")).strip()
+    app_secret = (os.getenv("META_APP_SECRET") or stored_cfg.get("client_secret", "")).strip()
+    redirect_uri = pending.get("redirect_uri") or stored_cfg.get("redirect_uri") or f"{base}/api/oauth/meta/callback"
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.get(
             "https://graph.facebook.com/v21.0/oauth/access_token",
@@ -524,7 +591,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
             },
         )
         if resp.status_code != 200:
-            raise ValueError("Meta OAuth token exchange failed")
+            raise ValueError(_extract_oauth_error(resp, "Meta OAuth token exchange failed"))
         data = resp.json()
         access_token = data["access_token"]
         expires_in = int(data.get("expires_in", 3600))
@@ -553,7 +620,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
     account = me_resp.json().get("name", "connected") if me_resp.status_code == 200 else "connected"
     exp_ts = time.time() + expires_in
 
-    for platform in ("facebook", "instagram"):
+    for platform in ("meta", "facebook", "instagram"):
         upsert_oauth_token(
             platform,
             access_token=access_token,
