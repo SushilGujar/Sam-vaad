@@ -2666,4 +2666,58 @@
       grid-template-columns: 1fr;
     }
   }
+
+  .hide-forever-btn {
+    min-inline-size: 1.65rem;
+    min-block-size: 1.65rem;
+    padding: 0 0.35rem;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+  }
+  .hide-forever-btn svg {
+    inline-size: 0.95rem;
+    block-size: 0.95rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+  }
+  .hide-forever-btn:hover,
+  .hide-forever-btn:focus-visible {
+    color: #ef4444;
+    border-color: color-mix(in oklab, #ef4444 40%, var(--border));
+    background: color-mix(in oklab, #ef4444 10%, var(--surface));
+  }
+  .status-undo-btn {
+    margin-inline-start: 0.6rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--text);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .status-undo-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hide-forever-btn {
+      transition: none;
+    }
+  }
 }

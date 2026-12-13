@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import os
 import re
@@ -642,9 +643,10 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
             text = f"{title} — {desc}".strip(" —") if desc and desc != link else title
             if not text:
                 continue
+            digest = hashlib.sha256((link or text).encode("utf-8")).hexdigest()[:12]
             results.append(
                 RawPost(
-                    id=f"{platform.value}-rss-{idx}-{abs(hash(link or text)) % 100000}",
+                    id=f"{platform.value}-rss-{digest}",
                     platform=platform,
                     author=default_author,
                     author_handle=default_author.lower().replace(" ", "_"),
@@ -698,9 +700,10 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
         if link and (platform != Platform.REDDIT or "reddit.com" not in link):
             if link not in ext_urls:
                 ext_urls.insert(0, link)
+        digest = hashlib.sha256((link or text).encode("utf-8")).hexdigest()[:12]
         results.append(
             RawPost(
-                id=f"{platform.value}-atom-{idx}-{abs(hash(link or text)) % 100000}",
+                id=f"{platform.value}-atom-{digest}",
                 platform=platform,
                 author=author,
                 author_handle=author,
@@ -827,6 +830,19 @@ async def fetch_rss_posts(feed_url: str = "https://hnrss.org/frontpage", limit: 
     return posts
 
 
+def _graph_error_detail(resp: httpx.Response, prefix: str) -> str:
+    try:
+        err = resp.json().get("error")
+        if isinstance(err, dict):
+            msg = err.get("message") or err.get("type")
+            code = err.get("code")
+            if msg:
+                return f"{prefix} HTTP {resp.status_code}: {msg}" + (f" (code {code})" if code else "")
+    except Exception:
+        pass
+    return f"{prefix} HTTP {resp.status_code}"
+
+
 async def _resolve_meta_token_async(platform: str, ai_config: Optional[AIConfig] = None) -> Optional[str]:
     return (
         await ensure_fresh_access_token(platform)
@@ -854,7 +870,10 @@ async def fetch_threads_posts_with_status(
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.get(url, params=params)
             if resp.status_code != 200:
-                return [], {"status": "error", "detail": f"Threads Graph HTTP {resp.status_code}", "count": 0}
+                detail = _graph_error_detail(resp, "Threads Graph")
+                if token.startswith("EAA"):
+                    detail += " — Threads API requires its own Threads OAuth token (THREADS_APP_ID), not a Facebook Login token"
+                return [], {"status": "error", "detail": detail, "count": 0}
             rows = resp.json().get("data", [])
             results: List[RawPost] = []
             for row in rows:
@@ -1016,30 +1035,26 @@ async def fetch_facebook_posts_with_status(
     if not token:
         return [], {"status": "needs_auth", "detail": "Connect Facebook/Meta OAuth or set META_ACCESS_TOKEN", "count": 0}
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.get(
-                "https://graph.facebook.com/v21.0/me/posts",
-                params={"fields": "id,message,created_time,permalink_url,full_picture", "limit": limit, "access_token": token},
-            )
-            if resp.status_code != 200:
-                resp = await client.get(
-                    "https://graph.facebook.com/v21.0/me/feed",
-                    params={"fields": "id,message,created_time,permalink_url,full_picture", "limit": limit, "access_token": token},
-                )
-            if resp.status_code != 200:
-                return [], {"status": "error", "detail": f"Facebook Graph HTTP {resp.status_code}", "count": 0}
-            results = []
-            for row in resp.json().get("data", []):
-                text = (row.get("message") or "").strip()
+        results: List[RawPost] = []
+        seen_ids: set[str] = set()
+        errors: List[str] = []
+
+        def _append_fb_rows(rows: List[Dict[str, Any]], author_name: str, handle: str) -> None:
+            for row in rows:
+                rid = str(row.get("id") or "")
+                if not rid or rid in seen_ids:
+                    continue
+                text = (row.get("message") or row.get("story") or "").strip()
                 if not text:
                     continue
+                seen_ids.add(rid)
                 media = [{"type": "image", "url": row["full_picture"], "alt": "Facebook post image"}] if row.get("full_picture") else []
                 results.append(
                     RawPost(
-                        id=f"fb-meta-{row['id']}",
+                        id=f"fb-meta-{rid}",
                         platform=Platform.FACEBOOK,
-                        author="Facebook Account",
-                        author_handle="facebook",
+                        author=author_name,
+                        author_handle=handle,
                         url=row.get("permalink_url") or "",
                         created_at=row.get("created_time") or datetime.now(timezone.utc).isoformat(),
                         text=text,
@@ -1048,7 +1063,55 @@ async def fetch_facebook_posts_with_status(
                         metadata={"media": media} if media else {},
                     )
                 )
-            return results, {"status": "ok", "count": len(results)}
+
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            # 1. Personal profile posts (works when user_posts permission is granted)
+            resp = await client.get(
+                "https://graph.facebook.com/v21.0/me/posts",
+                params={"fields": "id,message,story,created_time,permalink_url,full_picture", "limit": limit, "access_token": token},
+            )
+            if resp.status_code != 200:
+                resp = await client.get(
+                    "https://graph.facebook.com/v21.0/me/feed",
+                    params={"fields": "id,message,story,created_time,permalink_url,full_picture", "limit": limit, "access_token": token},
+                )
+            if resp.status_code == 200:
+                _append_fb_rows(resp.json().get("data", []), "Facebook Account", "facebook")
+            else:
+                errors.append(_graph_error_detail(resp, "Facebook /me"))
+
+            # 2. Authorized Facebook Pages (works with Facebook Login for Business: pages_show_list + pages_read_engagement)
+            pages_resp = await client.get(
+                "https://graph.facebook.com/v21.0/me/accounts",
+                params={"fields": "id,name,access_token", "limit": 5, "access_token": token},
+            )
+            if pages_resp.status_code == 200:
+                for page in (pages_resp.json().get("data") or [])[:5]:
+                    page_id = page.get("id")
+                    if not page_id:
+                        continue
+                    page_name = page.get("name") or "Facebook Page"
+                    page_tok = page.get("access_token") or token
+                    p_resp = await client.get(
+                        f"https://graph.facebook.com/v21.0/{page_id}/posts",
+                        params={"fields": "id,message,story,created_time,permalink_url,full_picture", "limit": limit, "access_token": page_tok},
+                    )
+                    if p_resp.status_code == 200:
+                        _append_fb_rows(p_resp.json().get("data", []), page_name, f"@{page_name.lower().replace(' ', '')}")
+                    else:
+                        errors.append(_graph_error_detail(p_resp, f"Page {page_name}"))
+            elif not results and pages_resp.status_code != 404:
+                errors.append(_graph_error_detail(pages_resp, "Facebook /me/accounts"))
+
+        if results:
+            return results[:limit], {"status": "ok", "count": len(results[:limit])}
+        if errors and resp.status_code != 200:
+            return [], {"status": "error", "detail": "; ".join(errors), "count": 0}
+        return [], {
+            "status": "ok",
+            "count": 0,
+            "detail": "Connected, 0 posts returned (Meta API only returns your own posts with user_posts or authorized Facebook Pages with pages_read_engagement — not your personal News Feed)",
+        }
     except Exception as exc:
         return [], {"status": "error", "detail": str(exc), "count": 0}
 
@@ -1069,7 +1132,7 @@ async def fetch_instagram_posts_with_status(
         async with httpx.AsyncClient(timeout=8.0) as client:
             pages = await client.get(
                 "https://graph.facebook.com/v21.0/me/accounts",
-                params={"fields": "instagram_business_account{id,username}", "access_token": token},
+                params={"fields": "id,name,instagram_business_account{id,username}", "access_token": token},
             )
             ig_account = None
             if pages.status_code == 200:
@@ -1082,6 +1145,15 @@ async def fetch_instagram_posts_with_status(
                 ig_id = ig_account["id"]
                 ig_username = ig_account.get("username") or "instagram"
                 media_endpoint = f"https://graph.facebook.com/v21.0/{ig_id}/media"
+            elif token.startswith("EAA"):
+                page_count = len(pages.json().get("data", [])) if pages.status_code == 200 else 0
+                detail = (
+                    f"Connected ({page_count} Facebook Page(s) visible), but none has a linked Instagram Business/Creator account "
+                    "(or instagram_basic permission wasn't granted)"
+                    if pages.status_code == 200
+                    else _graph_error_detail(pages, "Instagram /me/accounts")
+                )
+                return [], {"status": "ok" if pages.status_code == 200 else "error", "detail": detail, "count": 0}
             else:
                 # Fallback for direct Instagram User access tokens
                 ig_username = "instagram"
@@ -1092,7 +1164,7 @@ async def fetch_instagram_posts_with_status(
                 params={"fields": "id,caption,media_type,media_url,permalink,thumbnail_url,timestamp,username", "limit": limit, "access_token": token},
             )
             if resp.status_code != 200:
-                return [], {"status": "error", "detail": f"Instagram Graph HTTP {resp.status_code}", "count": 0}
+                return [], {"status": "error", "detail": _graph_error_detail(resp, "Instagram Graph"), "count": 0}
             results = []
             for row in resp.json().get("data", []):
                 text = (row.get("caption") or "").strip()

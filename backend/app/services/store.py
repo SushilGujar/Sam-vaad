@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from app.schemas import Platform, RawPost
 
-BASE_SLEEP_SECONDS = 1800  # 30 minutes base sleep after 1st viewed session
+BASE_SLEEP_SECONDS = 86400  # 24 hours base sleep after 1st viewed session (scales via ln(sessions))
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / "samvad.db"
 
@@ -82,6 +82,21 @@ def init_db() -> None:
                 sleep_seconds INTEGER NOT NULL DEFAULT 0,
                 sleep_until TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS post_fingerprints (
+                post_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_post_fingerprints_fp ON post_fingerprints (fingerprint);
+
+            CREATE TABLE IF NOT EXISTS hidden_posts (
+                post_id TEXT PRIMARY KEY,
+                fingerprint TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_hidden_posts_fp ON hidden_posts (fingerprint);
 
             CREATE TABLE IF NOT EXISTS oauth_tokens (
                 provider TEXT PRIMARY KEY,
@@ -439,15 +454,67 @@ def record_post_view(
 
 
 def wake_post(post_id: str) -> bool:
-    """Clear the active sleep timer for a post while retaining its session view history."""
+    """Clear the active sleep timer for a post (and any identical-content fingerprint) while retaining view history."""
     init_db()
     past_iso = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     with _connect() as conn:
+        fp_row = conn.execute("SELECT fingerprint FROM post_fingerprints WHERE post_id = ?", (post_id,)).fetchone()
         cur = conn.execute(
             "UPDATE post_views SET sleep_until = ? WHERE post_id = ?",
             (past_iso, post_id),
         )
-        return cur.rowcount > 0
+        updated = cur.rowcount > 0
+        if fp_row and fp_row["fingerprint"]:
+            conn.execute(
+                """
+                UPDATE post_views SET sleep_until = ?
+                WHERE post_id IN (SELECT post_id FROM post_fingerprints WHERE fingerprint = ?)
+                """,
+                (past_iso, fp_row["fingerprint"]),
+            )
+        return updated
+
+
+def upsert_post_fingerprints(pairs: List[tuple[str, str]]) -> None:
+    """Persist canonical content fingerprints for seen-content deduplication across sleep timers."""
+    cleaned = [(pid.strip(), fp.strip()) for pid, fp in pairs if pid and fp]
+    if not cleaned:
+        return
+    init_db()
+    with _connect() as conn:
+        conn.executemany(
+            """
+            INSERT INTO post_fingerprints (post_id, fingerprint) VALUES (?, ?)
+            ON CONFLICT(post_id) DO UPDATE SET fingerprint = excluded.fingerprint
+            """,
+            cleaned,
+        )
+
+
+def list_fingerprint_views() -> Dict[str, Dict[str, Any]]:
+    """Return latest view/sleep state indexed by canonical content fingerprint."""
+    init_db()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT pf.fingerprint, pv.view_sessions, pv.last_session_id, pv.last_viewed_at, pv.sleep_seconds, pv.sleep_until
+            FROM post_fingerprints pf
+            JOIN post_views pv ON pv.post_id = pf.post_id
+            ORDER BY pv.sleep_until DESC
+            """
+        ).fetchall()
+    result: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        fp = str(r["fingerprint"])
+        if fp not in result:
+            result[fp] = {
+                "view_sessions": int(r["view_sessions"]),
+                "last_session_id": r["last_session_id"],
+                "last_viewed_at": r["last_viewed_at"],
+                "sleep_seconds": int(r["sleep_seconds"]),
+                "sleep_until": r["sleep_until"],
+            }
+    return result
 
 
 def list_post_views() -> Dict[str, Dict[str, Any]]:
@@ -464,6 +531,62 @@ def list_post_views() -> Dict[str, Dict[str, Any]]:
         }
         for r in rows
     }
+
+
+def hide_post(post_id: str, fingerprint: str = "") -> Dict[str, Any]:
+    """Permanently hide a post (and any identical-content cluster fingerprint) from future feeds."""
+    init_db()
+    pid = post_id.strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        fp = fingerprint.strip()
+        if not fp:
+            row = conn.execute("SELECT fingerprint FROM post_fingerprints WHERE post_id = ?", (pid,)).fetchone()
+            fp = str(row["fingerprint"]) if row else ""
+        conn.execute(
+            """
+            INSERT INTO hidden_posts (post_id, fingerprint, created_at) VALUES (?, ?, ?)
+            ON CONFLICT(post_id) DO UPDATE SET
+                fingerprint = CASE WHEN excluded.fingerprint != '' THEN excluded.fingerprint ELSE hidden_posts.fingerprint END,
+                created_at = excluded.created_at
+            """,
+            (pid, fp, now_iso),
+        )
+        if fp:
+            sibs = conn.execute("SELECT post_id FROM post_fingerprints WHERE fingerprint = ?", (fp,)).fetchall()
+            for s in sibs:
+                conn.execute(
+                    """
+                    INSERT INTO hidden_posts (post_id, fingerprint, created_at) VALUES (?, ?, ?)
+                    ON CONFLICT(post_id) DO UPDATE SET fingerprint = excluded.fingerprint
+                    """,
+                    (str(s["post_id"]), fp, now_iso),
+                )
+    return {"post_id": pid, "hidden": True, "fingerprint": fp}
+
+
+def unhide_post(post_id: str) -> bool:
+    """Remove a post (and matching fingerprint entries) from the permanent hide list."""
+    init_db()
+    pid = post_id.strip()
+    with _connect() as conn:
+        row = conn.execute("SELECT fingerprint FROM hidden_posts WHERE post_id = ?", (pid,)).fetchone()
+        cur = conn.execute("DELETE FROM hidden_posts WHERE post_id = ?", (pid,))
+        deleted = cur.rowcount > 0
+        fp = str(row["fingerprint"]) if row and row["fingerprint"] else ""
+        if fp:
+            conn.execute("DELETE FROM hidden_posts WHERE fingerprint = ?", (fp,))
+        return deleted
+
+
+def list_hidden_keys() -> tuple[set[str], set[str]]:
+    """Return permanently hidden (post_ids, fingerprints)."""
+    init_db()
+    with _connect() as conn:
+        rows = conn.execute("SELECT post_id, fingerprint FROM hidden_posts").fetchall()
+    hidden_ids = {str(r["post_id"]) for r in rows if r["post_id"]}
+    hidden_fps = {str(r["fingerprint"]) for r in rows if r["fingerprint"]}
+    return hidden_ids, hidden_fps
 
 
 def upsert_oauth_token(

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -23,9 +24,12 @@ from app.services.store import (
     list_bookmarks,
     list_community_notes,
     list_endorsements,
+    list_fingerprint_views,
     list_followed,
+    list_hidden_keys,
     list_post_views,
     list_user_posts,
+    upsert_post_fingerprints,
 )
 from app.services.connectors import (
     fetch_bluesky_posts_with_status,
@@ -90,15 +94,18 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
     """
     ingested: List[RawPost] = []
     allowed_platforms = set(req.platforms)
+    demo_ids: set[str] = set()
 
     if req.include_demo:
         for p in get_curated_demo_posts():
+            demo_ids.add(p.id)
             if p.platform in allowed_platforms:
                 ingested.append(p)
 
-    # Always merge user-published Samvad posts when manual/local source is allowed
-    if Platform.MANUAL in allowed_platforms or not allowed_platforms:
-        ingested.extend(list_user_posts())
+    # Always merge user-published Samvad posts and extension-synced posts matching allowed platforms
+    for persisted_post in list_user_posts():
+        if not allowed_platforms or persisted_post.platform in allowed_platforms:
+            ingested.append(persisted_post)
 
     if req.custom_posts:
         ingested.extend(req.custom_posts)
@@ -189,15 +196,42 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             clean_clusters.append(cl)
             noise_evals[post.id] = eval_res
 
-    # Step 3.5: Sleep already-viewed posts whose natural-log sleep window hasn't expired
+    # Step 3.5: Sleep already-viewed posts (by post_id OR canonical content fingerprint)
+    # whose natural-log sleep window hasn't expired, and retire already-viewed static demo posts
+    # once real live feeds are flowing.
+    fp_pairs: List[tuple[str, str]] = []
+    cluster_fps: Dict[str, str] = {}
+    for cl in clean_clusters:
+        fp_src = (
+            cl.canonical_urls[0]
+            if cl.canonical_urls
+            else (cl.canonical_text or "").strip().lower()
+        )
+        fp = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:16] if fp_src else ""
+        if fp:
+            cluster_fps[cl.canonical_post.id] = fp
+            for mid in cl.member_ids or [cl.canonical_post.id]:
+                fp_pairs.append((mid, fp))
+    upsert_post_fingerprints(fp_pairs)
+
+    live_posts_count = sum(int(info.get("count") or 0) for info in connector_status.values())
+    hidden_ids, hidden_fps = list_hidden_keys()
     views_map = list_post_views()
+    fp_views_map = list_fingerprint_views()
     now_utc = datetime.now(timezone.utc)
     awake_clusters = []
     sleeping_posts: List[SleepingItem] = []
 
     for cl in clean_clusters:
         post = cl.canonical_post
-        view_info = views_map.get(post.id)
+        fp = cluster_fps.get(post.id, "")
+        if (
+            post.id in hidden_ids
+            or any(mid in hidden_ids for mid in cl.member_ids)
+            or (fp and fp in hidden_fps)
+        ):
+            continue
+        view_info = views_map.get(post.id) or (fp_views_map.get(fp) if fp else None)
         if view_info and view_info.get("sleep_until"):
             try:
                 sleep_dt = datetime.fromisoformat(str(view_info["sleep_until"]).replace("Z", "+00:00"))
@@ -219,6 +253,13 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
                     continue
             except Exception:
                 pass
+        if (
+            post.id in demo_ids
+            and live_posts_count > 0
+            and view_info
+            and int(view_info.get("view_sessions") or 0) >= 1
+        ):
+            continue
         awake_clusters.append(cl)
 
     # Step 4 & 5: Fact Scoring + Native Translation concurrently for retained awake original posts

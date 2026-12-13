@@ -148,6 +148,7 @@ class DedupCluster:
     suppressed_platforms: Set[str] = field(default_factory=set)
     suppressed_reasons: List[str] = field(default_factory=list)
     duplicate_count: int = 0
+    member_ids: List[str] = field(default_factory=list)
 
 
 def deduplicate_posts(
@@ -234,6 +235,7 @@ def deduplicate_posts(
 
         if matched_cluster is not None:
             matched_cluster.duplicate_count += 1
+            matched_cluster.member_ids.append(post.id)
             matched_cluster.suppressed_platforms.add(post.platform.value)
             if match_reason not in matched_cluster.suppressed_reasons:
                 matched_cluster.suppressed_reasons.append(match_reason)
@@ -275,6 +277,7 @@ def deduplicate_posts(
             simhash=sh,
             shingles=shingles,
             tokens=token_set,
+            member_ids=[post.id],
         )
         clusters.append(cluster)
         if tokens:

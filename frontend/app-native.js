@@ -118,6 +118,25 @@ function saveConfig(cfg) {
 
 const LIVE_POLL_MS = 12000;
 
+function loadViewedSet(sessionId) {
+  try {
+    const raw = JSON.parse(sessionStorage.getItem(`samvad_viewed_${sessionId}`) || '[]');
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveViewedSet(sessionId, viewedSet) {
+  try {
+    sessionStorage.setItem(`samvad_viewed_${sessionId}`, JSON.stringify([...viewedSet].slice(-400)));
+  } catch {
+    // Ignore storage limits
+  }
+}
+
+const initialSessionId = getSessionId();
+
 const state = {
   prefs: loadPrefs(),
   config: loadConfig(),
@@ -125,8 +144,9 @@ const state = {
   activeTab: 'for-you',
   searchQuery: '',
   focusedIndex: -1,
-  sessionId: getSessionId(),
-  viewedThisSession: new Set(),
+  sessionId: initialSessionId,
+  viewedThisSession: loadViewedSet(initialSessionId),
+  hiddenIds: new Set(),
   liveStream: true,
   renderedIds: new Set(),
   pendingPosts: [],
@@ -140,6 +160,10 @@ const viewTimers = new Map();
 
 function formatDurationMinutes(seconds) {
   const mins = Math.max(1, Math.round(Number(seconds || 0) / 60));
+  if (mins >= 1440) {
+    const days = (mins / 1440).toFixed(1).replace(/\.0$/, '');
+    return `${days}d`;
+  }
   if (mins >= 60) {
     const hrs = (mins / 60).toFixed(1).replace(/\.0$/, '');
     return `${hrs}h`;
@@ -155,11 +179,12 @@ function attachViewTracking(card, postId) {
         for (const entry of entries) {
           const id = entry.target.getAttribute('data-post-id');
           if (!id) continue;
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.25) {
             if (state.viewedThisSession.has(id) || viewTimers.has(id)) continue;
             const t = setTimeout(async () => {
               viewTimers.delete(id);
               state.viewedThisSession.add(id);
+              saveViewedSet(state.sessionId, state.viewedThisSession);
               try {
                 await fetch(`/api/posts/${encodeURIComponent(id)}/view`, {
                   method: 'POST',
@@ -169,7 +194,7 @@ function attachViewTracking(card, postId) {
               } catch {
                 // Non-fatal if backend offline
               }
-            }, 900);
+            }, 650);
             viewTimers.set(id, t);
           } else if (viewTimers.has(id)) {
             clearTimeout(viewTimers.get(id));
@@ -177,7 +202,7 @@ function attachViewTracking(card, postId) {
           }
         }
       },
-      { threshold: [0.55] }
+      { threshold: [0.25] }
     );
   }
   viewObserver.observe(card);
@@ -228,6 +253,10 @@ function svgIcon(name) {
   } else if (name === 'eye') {
     add('path', { d: 'M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z' });
     add('circle', { cx: '12', cy: '12', r: '2.6' });
+  } else if (name === 'hide') {
+    add('path', { d: 'M3 3l18 18' });
+    add('path', { d: 'M10.6 6.2A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a16.4 16.4 0 0 1-3.1 3.9' });
+    add('path', { d: 'M6.6 6.6A16.5 16.5 0 0 0 2.5 12s3.5 6 9.5 6c1.5 0 2.9-.4 4.1-1' });
   }
   return svg;
 }
@@ -509,6 +538,7 @@ function recencyBoost(post) {
 function getVisibleSortedPosts(posts) {
   const q = String(state.searchQuery || '').toLowerCase();
   return (posts || [])
+    .filter((p) => !state.hiddenIds.has(p.id))
     .filter((p) => !q || `${p.original_text} ${p.translated_text} ${p.author} ${p.canonical_text}`.toLowerCase().includes(q))
     .sort((a, b) => {
       if (a.platform === 'manual' && b.platform !== 'manual') return -1;
@@ -517,6 +547,62 @@ function getVisibleSortedPosts(posts) {
       const scoreA = a.fact_score * 0.65 + recencyBoost(a) + hotness(a) * 0.25;
       return scoreB - scoreA;
     });
+}
+
+function hidePostForever(postId) {
+  if (!postId) return;
+  state.hiddenIds.add(postId);
+  if (viewTimers.has(postId)) {
+    clearTimeout(viewTimers.get(postId));
+    viewTimers.delete(postId);
+  }
+  state.renderedIds.delete(postId);
+  state.pendingPosts = state.pendingPosts.filter((p) => p.id !== postId);
+  updatePendingPill();
+
+  for (const node of document.querySelectorAll('.post-card[data-post-id]')) {
+    if (node.getAttribute('data-post-id') === postId) node.remove();
+  }
+
+  const origPanel = document.getElementById('panel-original');
+  const savedPanel = document.getElementById('panel-saved');
+  const sleepPanel = document.getElementById('panel-sleeping');
+  const countOrig = document.getElementById('count-for-you');
+  const countSaved = document.getElementById('count-saved');
+  const countSleep = document.getElementById('count-sleeping');
+  if (origPanel && countOrig) countOrig.textContent = String(origPanel.querySelectorAll('.post-card').length);
+  if (savedPanel && countSaved) countSaved.textContent = String(savedPanel.querySelectorAll('.post-card').length);
+  if (sleepPanel && countSleep) countSleep.textContent = String(sleepPanel.querySelectorAll('.post-card').length);
+
+  if (state.lastResult) {
+    state.lastResult.original_posts = (state.lastResult.original_posts || []).filter((p) => p.id !== postId);
+    state.lastResult.sleeping_posts = (state.lastResult.sleeping_posts || []).filter((p) => p.id !== postId);
+  }
+
+  const banner = document.getElementById('status-banner');
+  if (banner) {
+    const undoBtn = el('button', {
+      type: 'button',
+      className: 'status-undo-btn',
+      textContent: t('card.undo'),
+    });
+    undoBtn.addEventListener('click', async () => {
+      undoBtn.disabled = true;
+      state.hiddenIds.delete(postId);
+      try {
+        await fetch(`/api/posts/${encodeURIComponent(postId)}/hide`, { method: 'DELETE' });
+      } catch {
+        // Non-fatal
+      }
+      banner.textContent = '';
+      loadFeed();
+    });
+    banner.replaceChildren(document.createTextNode(t('card.hiddenStatus')), undoBtn);
+  }
+
+  fetch(`/api/posts/${encodeURIComponent(postId)}/hide`, { method: 'POST' }).catch(() => {
+    // Non-fatal if offline
+  });
 }
 
 function formatLatencyText(data, ms) {
@@ -763,7 +849,7 @@ function applyBackgroundUpdate(data) {
   }
 
   const pendingIds = new Set(state.pendingPosts.map((p) => p.id));
-  const fresh = visible.filter((p) => !state.renderedIds.has(p.id) && !pendingIds.has(p.id));
+  const fresh = visible.filter((p) => !state.renderedIds.has(p.id) && !pendingIds.has(p.id) && !state.viewedThisSession.has(p.id));
   if (!fresh.length) return;
 
   state.pendingPosts = [...fresh, ...state.pendingPosts];
@@ -800,11 +886,12 @@ function renderAll(data) {
 function renderSleeping(container, items) {
   if (!container) return;
   container.replaceChildren();
-  if (!items.length) {
+  const visibleItems = (items || []).filter((item) => !state.hiddenIds.has(item.id));
+  if (!visibleItems.length) {
     container.append(el('div', { className: 'empty-state', textContent: 'No posts are currently sleeping. Posts you read will sleep with ln(session) backoff.' }));
     return;
   }
-  for (const item of items) {
+  for (const item of visibleItems) {
     const head = el('div', { className: 'post-card__head' }, [
       el('div', { className: 'author-block' }, [
         platformLogo(item.platform),
@@ -825,16 +912,25 @@ function renderSleeping(container, items) {
     });
     wakeBtn.addEventListener('click', async () => {
       wakeBtn.disabled = true;
+      state.viewedThisSession.delete(item.id);
+      saveViewedSet(state.sessionId, state.viewedThisSession);
       await fetch(`/api/posts/${encodeURIComponent(item.id)}/wake`, { method: 'POST' });
       loadFeed();
     });
+    const sleepHideBtn = el('button', {
+      type: 'button',
+      className: 'hide-forever-btn',
+      'aria-label': t('card.actionHideForever'),
+      title: t('card.actionHideForever'),
+    }, [svgIcon('hide'), el('span', { textContent: t('card.actionHideForever') })]);
+    sleepHideBtn.addEventListener('click', () => hidePostForever(item.id));
     const footer = el('div', { className: 'post-footer' }, [
       el('span', {
         textContent: `Natural-log sleep: ${formatDurationMinutes(item.sleep_seconds)} total (${item.view_sessions} session view${item.view_sessions === 1 ? '' : 's'})`,
       }),
-      wakeBtn,
+      el('div', { className: 'icon-actions-row' }, [wakeBtn, sleepHideBtn]),
     ]);
-    container.append(el('article', { className: 'post-card suppressed-card' }, [head, body, footer]));
+    container.append(el('article', { className: 'post-card suppressed-card', 'data-post-id': item.id }, [head, body, footer]));
   }
 }
 
@@ -905,6 +1001,14 @@ function buildPostCard(post, trackViews = false) {
         }, [svgIcon('eye'), el('span', { textContent: viewsText })])
       : null;
 
+    const hideForeverBtn = el('button', {
+      type: 'button',
+      className: 'hide-forever-btn',
+      'aria-label': t('card.actionHideForever'),
+      title: t('card.actionHideForever'),
+    }, [svgIcon('hide')]);
+    hideForeverBtn.addEventListener('click', () => hidePostForever(post.id));
+
     const head = el('div', { className: 'post-card__head' }, [
       el('div', { className: 'author-block' }, [
         platformLogo(post.platform),
@@ -913,7 +1017,7 @@ function buildPostCard(post, trackViews = false) {
         viewsEl,
         followBtn,
       ]),
-      el('div', { className: 'language-block' }, [factBadge]),
+      el('div', { className: 'language-block' }, [factBadge, hideForeverBtn]),
     ]);
 
     // Community Notes list

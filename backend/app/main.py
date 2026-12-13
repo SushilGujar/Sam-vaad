@@ -62,6 +62,7 @@ from app.services.store import (
     delete_oauth_app_config,
     endorse_post,
     get_oauth_app_config,
+    hide_post,
     ingest_synced_posts,
     init_db,
     list_user_posts,
@@ -69,6 +70,7 @@ from app.services.store import (
     save_oauth_app_config,
     toggle_bookmark,
     toggle_follow,
+    unhide_post,
     wake_post,
 )
 from app.services.translator import SUPPORTED_LANGUAGES, _TRANSLATION_CACHE, translate_text
@@ -252,6 +254,16 @@ async def api_record_post_view(post_id: str, req: ViewPostRequest) -> Dict[str, 
 @app.post("/api/posts/{post_id}/wake")
 async def api_wake_post(post_id: str) -> Dict[str, Any]:
     return {"post_id": post_id, "woken": wake_post(post_id)}
+
+
+@app.post("/api/posts/{post_id}/hide")
+async def api_hide_post(post_id: str) -> Dict[str, Any]:
+    return hide_post(post_id)
+
+
+@app.delete("/api/posts/{post_id}/hide")
+async def api_unhide_post(post_id: str) -> Dict[str, Any]:
+    return {"post_id": post_id, "unhidden": unhide_post(post_id)}
 
 
 @app.get("/api/account/status")

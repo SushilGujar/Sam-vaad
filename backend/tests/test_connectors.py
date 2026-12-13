@@ -567,6 +567,142 @@ class TestConnectors(unittest.TestCase):
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev_db
 
+    def test_retires_viewed_demo_posts_sleeps_cross_post_fingerprints_and_stable_rss_ids(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from app.schemas import FeedRequest, Platform, RawPost
+        from app.services.connectors import _parse_xml_feed_items
+        from app.services.oauth import upsert_oauth_token
+        from app.services.pipeline import process_feed
+        from app.services.store import BASE_SLEEP_SECONDS, record_post_view, wake_post
+
+        self.assertGreaterEqual(BASE_SLEEP_SECONDS, 86400)
+
+        rss_v1 = """<rss><channel>
+            <item><title>Sensor Grid</title><link>https://example.org/sensor</link><description>Grid update</description></item>
+        </channel></rss>"""
+        rss_v2 = """<rss><channel>
+            <item><title>Other Item</title><link>https://example.org/other</link><description>Other</description></item>
+            <item><title>Sensor Grid</title><link>https://example.org/sensor</link><description>Grid update</description></item>
+        </channel></rss>"""
+        id_a = _parse_xml_feed_items(rss_v1, platform=Platform.RSS, default_author="Wire")[0].id
+        id_b = _parse_xml_feed_items(rss_v2, platform=Platform.RSS, default_author="Wire")[1].id
+        self.assertEqual(id_a, id_b)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "repeat_fix.db")
+            try:
+                upsert_oauth_token(
+                    "bluesky",
+                    access_token="bsky-jwt",
+                    refresh_token="bsky-refresh",
+                    expires_at=time.time() + 7200,
+                    account="@sugu.bsky.social",
+                    token_kind="auto_refresh_session",
+                )
+
+                async def fake_get(self, url, params=None, headers=None):
+                    if "app.bsky.feed.getTimeline" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "feed": [
+                                    {
+                                        "post": {
+                                            "uri": "at://did:plc:xyz/app.bsky.feed.post/999",
+                                            "author": {"displayName": "Live Bsky", "handle": "live.bsky.social"},
+                                            "record": {
+                                                "text": "Fresh live climate buoy dataset released today from Arctic Station.",
+                                                "createdAt": datetime.now(timezone.utc).isoformat(),
+                                                "langs": ["en"],
+                                            },
+                                        }
+                                    }
+                                ]
+                            },
+                        )
+                    return _FakeResp(404, {})
+
+                with patch.object(httpx.AsyncClient, "get", fake_get):
+                    # First pass indexes canonical fingerprints
+                    initial = asyncio.run(
+                        process_feed(FeedRequest(include_demo=True, include_live=False, min_fact_score=0))
+                    )
+                    self.assertIn("th-101", {p.id for p in initial.original_posts})
+
+                    # Viewing th-101 (@evance_climate) sleeps it AND its canonical content across platforms
+                    record_post_view("th-101", "sess-1", now=datetime.now(timezone.utc))
+                    after_view = asyncio.run(
+                        process_feed(
+                            FeedRequest(
+                                include_demo=True,
+                                include_live=False,
+                                platforms=[Platform.X, Platform.FACEBOOK, Platform.BLUESKY],
+                                min_fact_score=0,
+                            )
+                        )
+                    )
+                    self.assertNotIn("x-102", {p.id for p in after_view.original_posts})
+                    self.assertNotIn("fb-103", {p.id for p in after_view.original_posts})
+
+                    # Even after th-101's old sleep expires, once live posts exist, viewed demo posts stay retired
+                    wake_post("th-101")
+                    live_resp = asyncio.run(
+                        process_feed(FeedRequest(include_demo=True, include_live=False, min_fact_score=0))
+                    )
+                    live_ids = {p.id for p in live_resp.original_posts}
+                    self.assertIn("bsky-999", live_ids)
+                    self.assertNotIn("th-101", live_ids)
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
+    def test_hide_forever_and_unhide_endpoint_and_fingerprint_suppression(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import app
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "hide_forever.db")
+            try:
+                client = TestClient(app)
+                # Initial process indexes demo cluster fingerprints
+                r0 = client.post("/api/feed/process", json={"include_demo": True, "include_live": False})
+                self.assertEqual(r0.status_code, 200)
+                self.assertIn("th-101", {p["id"] for p in r0.json()["original_posts"]})
+
+                # Hide forever removes th-101 AND cross-platform mirrors (x-102, fb-103) permanently
+                h_resp = client.post("/api/posts/th-101/hide")
+                self.assertEqual(h_resp.status_code, 200)
+                self.assertTrue(h_resp.json()["hidden"])
+
+                r1 = client.post(
+                    "/api/feed/process",
+                    json={"include_demo": True, "include_live": False, "platforms": ["threads", "x", "facebook"]},
+                )
+                self.assertEqual(r1.status_code, 200)
+                ids1 = {p["id"] for p in r1.json()["original_posts"]}
+                sleep1 = {p["id"] for p in r1.json()["sleeping_posts"]}
+                self.assertNotIn("th-101", ids1)
+                self.assertNotIn("x-102", ids1)
+                self.assertNotIn("fb-103", ids1)
+                self.assertNotIn("th-101", sleep1)
+
+                # Undo unhides it cleanly
+                u_resp = client.delete("/api/posts/th-101/hide")
+                self.assertEqual(u_resp.status_code, 200)
+                self.assertTrue(u_resp.json()["unhidden"])
+
+                r2 = client.post("/api/feed/process", json={"include_demo": True, "include_live": False})
+                self.assertIn("th-101", {p["id"] for p in r2.json()["original_posts"]})
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
 
 if __name__ == "__main__":
     unittest.main()
