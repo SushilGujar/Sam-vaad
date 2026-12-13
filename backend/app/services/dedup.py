@@ -236,6 +236,12 @@ def deduplicate_posts(
         if matched_cluster is not None:
             matched_cluster.duplicate_count += 1
             matched_cluster.member_ids.append(post.id)
+            if post.comments:
+                seen_cids = {c.id for c in matched_cluster.canonical_post.comments}
+                for c in post.comments:
+                    if c.id not in seen_cids:
+                        seen_cids.add(c.id)
+                        matched_cluster.canonical_post.comments.append(c)
             matched_cluster.suppressed_platforms.add(post.platform.value)
             if match_reason not in matched_cluster.suppressed_reasons:
                 matched_cluster.suppressed_reasons.append(match_reason)

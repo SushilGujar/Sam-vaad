@@ -955,7 +955,8 @@ function buildPostCard(post, trackViews = false) {
     let showingOriginal = false;
     const hasOriginalDiff = Boolean(
       post.is_translated ||
-      (post.original_text && post.translated_text && post.original_text.trim() !== post.translated_text.trim())
+      (post.original_text && post.translated_text && post.original_text.trim() !== post.translated_text.trim()) ||
+      (post.comments || []).some((c) => c.is_translated || (c.text && c.translated_text && c.text.trim() !== c.translated_text.trim()))
     );
     const hasLinkPreview = Boolean(
       (post.media || []).some((m) => m.type === 'link') ||
@@ -1009,6 +1010,33 @@ function buildPostCard(post, trackViews = false) {
     }, [svgIcon('hide')]);
     hideForeverBtn.addEventListener('click', () => hidePostForever(post.id));
 
+    const originalUrl = isValidExternalUrl(post.url)
+      ? post.url
+      : (post.external_urls || []).find((u) => isValidExternalUrl(u)) || '';
+    const originalLinkBadge = originalUrl
+      ? el('a', {
+          href: originalUrl,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          className: 'badge badge--original-link',
+          textContent: t('card.originalLink'),
+          'aria-label': t('card.actionSource'),
+          title: t('card.actionSource'),
+        })
+      : null;
+
+    let originalHeaderBtn = null;
+    if (hasOriginalDiff) {
+      originalHeaderBtn = el('button', {
+        type: 'button',
+        className: 'badge badge--lang-toggle',
+        textContent: t('card.originalTextBtn'),
+        'aria-label': t('card.actionOriginal', { lang: post.detected_language || '' }),
+        title: t('card.actionOriginal', { lang: post.detected_language || '' }),
+        'aria-pressed': 'false',
+      });
+    }
+
     const head = el('div', { className: 'post-card__head' }, [
       el('div', { className: 'author-block' }, [
         platformLogo(post.platform),
@@ -1017,8 +1045,63 @@ function buildPostCard(post, trackViews = false) {
         viewsEl,
         followBtn,
       ]),
-      el('div', { className: 'language-block' }, [factBadge, hideForeverBtn]),
+      el('div', { className: 'language-block' }, [
+        originalHeaderBtn,
+        originalLinkBadge,
+        factBadge,
+        hideForeverBtn,
+      ]),
     ]);
+
+    // Attached thread replies/comments shown together with the parent post
+    const commentsList = Array.isArray(post.comments) ? post.comments : [];
+    const commentsBox = commentsList.length ? el('div', { className: 'post-comments' }) : null;
+    let showAllComments = false;
+    const renderComments = () => {
+      if (!commentsBox) return;
+      commentsBox.replaceChildren();
+      const countText = commentsList.length === 1
+        ? t('card.commentSingular', { count: 1 })
+        : t('card.commentPlural', { count: commentsList.length });
+      commentsBox.append(el('div', { className: 'post-comments__label', textContent: `💬 ${countText}` }));
+
+      const shown = showAllComments ? commentsList : commentsList.slice(0, 2);
+      for (const c of shown) {
+        const cText = (!showingOriginal && c.translated_text) ? c.translated_text : c.text;
+        const cHead = el('div', { className: 'post-comment__head' }, [
+          el('div', { className: 'post-comment__author' }, [
+            el('strong', { textContent: c.author }),
+            c.author_handle ? el('span', { className: 'author-handle', textContent: c.author_handle }) : null,
+          ]),
+          isValidExternalUrl(c.url)
+            ? el('a', {
+                className: 'post-comment__link',
+                href: c.url,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                textContent: '↗',
+                'aria-label': t('card.actionSource'),
+                title: t('card.actionSource'),
+              })
+            : null,
+        ]);
+        commentsBox.append(el('div', { className: 'post-comment' }, [cHead, renderLinks(cText, false)]));
+      }
+
+      if (!showAllComments && commentsList.length > 2) {
+        const moreCommentsBtn = el('button', {
+          type: 'button',
+          className: 'post-comments__more',
+          textContent: t('card.showMoreComments', { count: commentsList.length - 2 }),
+        });
+        moreCommentsBtn.addEventListener('click', () => {
+          showAllComments = true;
+          renderComments();
+        });
+        commentsBox.append(moreCommentsBtn);
+      }
+    };
+    renderComments();
 
     // Community Notes list
     const notesBox = el('div', { className: 'community-notes' });
@@ -1128,6 +1211,32 @@ function buildPostCard(post, trackViews = false) {
     }, [svgIcon('search')]);
 
     let originalToggleBtn = null;
+    const toggleOriginalView = () => {
+      showingOriginal = !showingOriginal;
+      const nextBody = renderLinks(showingOriginal ? post.original_text : post.translated_text, hasLinkPreview);
+      currentBody.replaceWith(nextBody);
+      currentBody = nextBody;
+      renderComments();
+      const nextLbl = showingOriginal
+        ? t('card.actionTranslated', { lang: post.target_language || '' })
+        : t('card.actionOriginal', { lang: post.detected_language || '' });
+      if (originalToggleBtn) {
+        originalToggleBtn.classList.toggle('is-on', showingOriginal);
+        originalToggleBtn.setAttribute('aria-pressed', String(showingOriginal));
+        originalToggleBtn.setAttribute('aria-label', nextLbl);
+        originalToggleBtn.setAttribute('title', nextLbl);
+      }
+      if (originalHeaderBtn) {
+        originalHeaderBtn.classList.toggle('is-on', showingOriginal);
+        originalHeaderBtn.setAttribute('aria-pressed', String(showingOriginal));
+        originalHeaderBtn.textContent = showingOriginal ? t('card.translatedTextBtn') : t('card.originalTextBtn');
+        originalHeaderBtn.setAttribute('aria-label', nextLbl);
+        originalHeaderBtn.setAttribute('title', nextLbl);
+      }
+    };
+    if (originalHeaderBtn) {
+      originalHeaderBtn.addEventListener('click', toggleOriginalView);
+    }
     if (hasOriginalDiff) {
       const origLabel = t('card.actionOriginal', { lang: post.detected_language || '' });
       originalToggleBtn = el('button', {
@@ -1137,24 +1246,12 @@ function buildPostCard(post, trackViews = false) {
         title: origLabel,
         'aria-pressed': 'false',
       }, [svgIcon('translate')]);
-      originalToggleBtn.addEventListener('click', () => {
-        showingOriginal = !showingOriginal;
-        const nextBody = renderLinks(showingOriginal ? post.original_text : post.translated_text, hasLinkPreview);
-        currentBody.replaceWith(nextBody);
-        currentBody = nextBody;
-        originalToggleBtn.classList.toggle('is-on', showingOriginal);
-        originalToggleBtn.setAttribute('aria-pressed', String(showingOriginal));
-        const nextLbl = showingOriginal
-          ? t('card.actionTranslated', { lang: post.target_language || '' })
-          : t('card.actionOriginal', { lang: post.detected_language || '' });
-        originalToggleBtn.setAttribute('aria-label', nextLbl);
-        originalToggleBtn.setAttribute('title', nextLbl);
-      });
+      originalToggleBtn.addEventListener('click', toggleOriginalView);
     }
 
-    const sourceLink = post.url
+    const sourceLink = originalUrl
       ? el('a', {
-          href: post.url,
+          href: originalUrl,
           target: '_blank',
           rel: 'noopener noreferrer',
           className: 'icon-action-btn',
@@ -1201,10 +1298,16 @@ function buildPostCard(post, trackViews = false) {
       factBadge.classList.toggle('is-active', willShow);
     });
 
+    const quoteBlock = post.quoted_text
+      ? el('blockquote', { className: 'post-quote' }, [renderLinks(post.quoted_text, false)])
+      : null;
+
     const card = el('article', { className: 'post-card', 'data-post-id': post.id }, [
       head,
       currentBody,
+      quoteBlock,
       media(post),
+      commentsBox,
       notesBox,
       noteForm,
       actionsWrap,

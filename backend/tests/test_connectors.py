@@ -703,6 +703,153 @@ class TestConnectors(unittest.TestCase):
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev_db
 
+    def test_orphan_comments_attach_to_parent_posts_on_bluesky_and_mastodon(self) -> None:
+        from app.schemas import FeedRequest, Platform
+        from app.services.pipeline import process_feed
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "threads_test.db")
+            try:
+                async def fake_get(self, url, params=None, headers=None):
+                    if "app.bsky.feed.getFeed" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "feed": [
+                                    # Reply whose parent is already embedded in reply.parent
+                                    {
+                                        "post": {
+                                            "uri": "at://did:plc:r1/app.bsky.feed.post/reply1",
+                                            "author": {"displayName": "Commenter", "handle": "commenter.bsky.social"},
+                                            "record": {
+                                                "text": "Nuevo informe confirmado con medidas locales de este trimestre.",
+                                                "createdAt": "2026-12-12T10:05:00Z",
+                                                "reply": {
+                                                    "parent": {"uri": "at://did:plc:p1/app.bsky.feed.post/parent1"},
+                                                    "root": {"uri": "at://did:plc:p1/app.bsky.feed.post/parent1"},
+                                                },
+                                            },
+                                            "likeCount": 12,
+                                        },
+                                        "reply": {
+                                            "parent": {
+                                                "uri": "at://did:plc:p1/app.bsky.feed.post/parent1",
+                                                "author": {"displayName": "Parent Author", "handle": "parent.bsky.social"},
+                                                "record": {
+                                                    "text": "Grid battery storage doubled across Texas wind corridors in 2026.",
+                                                    "createdAt": "2026-12-12T09:50:00Z",
+                                                },
+                                                "likeCount": 88,
+                                            }
+                                        },
+                                    },
+                                ]
+                            },
+                        )
+                    if "app.bsky.feed.searchPosts" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "posts": [
+                                    # Reply whose parent wasn't embedded -> hydrated via getPosts
+                                    {
+                                        "uri": "at://did:plc:r2/app.bsky.feed.post/reply2",
+                                        "author": {"displayName": "Responder 2", "handle": "resp2.bsky.social"},
+                                        "record": {
+                                            "text": "Confirmed in the ERCOT telemetry snapshot as well.",
+                                            "createdAt": "2026-12-12T10:06:00Z",
+                                            "reply": {
+                                                "parent": {"uri": "at://did:plc:p1/app.bsky.feed.post/parent1"},
+                                                "root": {"uri": "at://did:plc:p1/app.bsky.feed.post/parent1"},
+                                            },
+                                        },
+                                    },
+                                    # Orphan whose parent 404s -> must be dropped, never shown alone
+                                    {
+                                        "uri": "at://did:plc:orphan/app.bsky.feed.post/deadreply",
+                                        "author": {"displayName": "Orphan", "handle": "orphan.bsky.social"},
+                                        "record": {
+                                            "text": "Yes totally agree!",
+                                            "reply": {
+                                                "parent": {"uri": "at://did:plc:missing/app.bsky.feed.post/404"},
+                                                "root": {"uri": "at://did:plc:missing/app.bsky.feed.post/404"},
+                                            },
+                                        },
+                                    },
+                                ]
+                            },
+                        )
+                    if "timelines/tag/" in url:
+                        return _FakeResp(
+                            200,
+                            [
+                                {
+                                    "id": "masto-reply-1",
+                                    "url": "https://mastodon.social/@mreply/1",
+                                    "in_reply_to_id": "masto-root-1",
+                                    "content": "<p>Great breakdown, the latency graph makes the bottleneck obvious.</p>",
+                                    "created_at": "2026-12-12T10:10:00Z",
+                                    "account": {"display_name": "Masto Commenter", "acct": "mreply@mastodon.social"},
+                                },
+                                {
+                                    "id": "masto-orphan-404",
+                                    "url": "https://mastodon.social/@orphan/2",
+                                    "in_reply_to_id": "masto-missing-404",
+                                    "content": "<p>Wait what about step 3?</p>",
+                                    "created_at": "2026-12-12T10:11:00Z",
+                                    "account": {"display_name": "Lost", "acct": "lost@mastodon.social"},
+                                },
+                            ],
+                        )
+                    if "/api/v1/statuses/masto-root-1" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "id": "masto-root-1",
+                                "url": "https://mastodon.social/@mroot/1",
+                                "in_reply_to_id": None,
+                                "content": "<p>Published open benchmarks for async Postgres connection pooling under burst load.</p>",
+                                "created_at": "2026-12-12T09:55:00Z",
+                                "account": {"display_name": "Masto Root", "acct": "mroot@mastodon.social", "followers_count": 3200},
+                            },
+                        )
+                    return _FakeResp(404, {})
+
+                with patch.object(httpx.AsyncClient, "get", fake_get):
+                    resp = asyncio.run(
+                        process_feed(
+                            FeedRequest(
+                                include_demo=False,
+                                include_live=True,
+                                platforms=[Platform.BLUESKY, Platform.MASTODON],
+                                target_language="en",
+                                min_fact_score=0,
+                            )
+                        )
+                    )
+
+                by_id = {p.id: p for p in resp.original_posts}
+                # Neither orphan reply appears as a standalone post
+                self.assertNotIn("bsky-deadreply", by_id)
+                self.assertNotIn("masto-orphan-404", by_id)
+                self.assertNotIn("bsky-reply1", by_id)
+                self.assertNotIn("masto-reply-1", by_id)
+
+                # Parent posts appear WITH their comments attached
+                self.assertIn("bsky-parent1", by_id)
+                bsky_comment_ids = {c.id for c in by_id["bsky-parent1"].comments}
+                self.assertEqual(bsky_comment_ids, {"bsky-reply1", "bsky-reply2"})
+                self.assertTrue(any(c.translated_text for c in by_id["bsky-parent1"].comments))
+
+                self.assertIn("masto-masto-root-1", by_id)
+                self.assertEqual([c.id for c in by_id["masto-masto-root-1"].comments], ["masto-masto-reply-1"])
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
 
 if __name__ == "__main__":
     unittest.main()

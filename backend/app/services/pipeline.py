@@ -13,6 +13,7 @@ from app.schemas import (
     FeedResponse,
     PipelineStats,
     Platform,
+    PostComment,
     ProcessedPost,
     RawPost,
     SleepingItem,
@@ -313,6 +314,27 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
         community_notes = [CommunityNote(**n) for n in raw_notes]
         view_info = views_map.get(post.id, {})
 
+        async def _translate_comment(c: PostComment) -> PostComment:
+            c_tr, c_src, c_is_tr, _ = await translate_text(
+                text=c.text,
+                target_language=req.target_language,
+                source_language=c.detected_language,
+                ai_config=req.ai_config,
+            )
+            return c.model_copy(
+                update={
+                    "translated_text": c_tr if c_is_tr else c.text,
+                    "detected_language": c_src,
+                    "is_translated": c_is_tr,
+                }
+            )
+
+        translated_comments: List[PostComment] = []
+        if post.comments:
+            translated_comments = list(
+                await asyncio.gather(*[_translate_comment(c) for c in post.comments[:6]])
+            )
+
         return ProcessedPost(
             id=post.id,
             platform=post.platform,
@@ -328,6 +350,7 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             is_translated=is_translated,
             translation_engine=tr_engine,
             originality_status="original",
+            quoted_text=post.quoted_text,
             duplicate_count=cl.duplicate_count,
             suppressed_platforms=sorted(cl.suppressed_platforms),
             suppressed_reasons=cl.suppressed_reasons,
@@ -353,6 +376,7 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             endorsements=endorsements_map.get(post.id, 0),
             view_sessions=int(view_info.get("view_sessions", 0) or 0),
             community_notes=community_notes,
+            comments=translated_comments,
         )
 
     enriched_raw = await asyncio.gather(*[_enrich_cluster(cl) for cl in awake_clusters])

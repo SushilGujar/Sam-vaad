@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import os
@@ -13,7 +14,7 @@ from urllib.parse import quote_plus
 import httpx
 from bs4 import BeautifulSoup
 
-from app.schemas import AIConfig, Platform, RawPost
+from app.schemas import AIConfig, Platform, PostComment, RawPost
 from app.services.oauth import ensure_fresh_access_token, get_access_token, get_token_record
 
 URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.I)
@@ -411,6 +412,85 @@ def _extract_bsky_media(embed: Dict[str, Any]) -> List[Dict[str, Any]]:
     return media
 
 
+def _bsky_raw_post(item: Dict[str, Any], *, reason: Optional[Dict[str, Any]] = None) -> Optional[RawPost]:
+    record = item.get("record") or {}
+    author = item.get("author") or {}
+    text = (record.get("text") or "").strip()
+    if not text:
+        return None
+    is_repost = (reason or {}).get("$type") == "app.bsky.feed.defs#reasonRepost"
+    embed = item.get("embed") or {}
+    bsky_media = _extract_bsky_media(embed)
+    ext_urls = _extract_bsky_facet_urls(record)
+    ext_card = (embed.get("external") or {}).get("uri")
+    if ext_card and ext_card not in ext_urls:
+        ext_urls.append(ext_card)
+    for u in URL_RE.findall(text):
+        if u not in ext_urls:
+            ext_urls.append(u)
+
+    handle = author.get("handle", "bsky.user")
+    uri = item.get("uri", "")
+    rkey = uri.split("/")[-1] if uri else uuid.uuid4().hex[:8]
+
+    quoted_text: Optional[str] = None
+    rec_embed = embed.get("record") or {}
+    if isinstance(rec_embed, dict):
+        q_view = rec_embed.get("record") if isinstance(rec_embed.get("record"), dict) else rec_embed
+        if isinstance(q_view, dict):
+            q_val = q_view.get("value") or q_view.get("record") or {}
+            q_txt = (q_val.get("text") or "").strip() if isinstance(q_val, dict) else ""
+            q_author = (q_view.get("author") or {}).get("handle") or ""
+            if q_txt:
+                quoted_text = f"@{q_author}: {q_txt}" if q_author else q_txt
+
+    return RawPost(
+        id=f"bsky-{rkey}",
+        platform=Platform.BLUESKY,
+        author=author.get("displayName") or handle,
+        author_handle=f"@{handle}",
+        url=f"https://bsky.app/profile/{handle}/post/{rkey}",
+        created_at=record.get("createdAt") or datetime.now(timezone.utc).isoformat(),
+        text=text,
+        is_repost=is_repost,
+        quoted_text=quoted_text,
+        external_urls=ext_urls,
+        media_type="image" if bsky_media else "text",
+        metadata={"media": bsky_media} if bsky_media else {},
+        likes=int(item.get("likeCount", 0) or 0),
+        reposts=int(item.get("repostCount", 0) or 0),
+        replies=int(item.get("replyCount", 0) or 0),
+    )
+
+
+def _bsky_comment(item: Dict[str, Any]) -> Optional[PostComment]:
+    record = item.get("record") or {}
+    author = item.get("author") or {}
+    text = (record.get("text") or "").strip()
+    if not text:
+        return None
+    handle = author.get("handle", "bsky.user")
+    uri = item.get("uri", "")
+    rkey = uri.split("/")[-1] if uri else uuid.uuid4().hex[:8]
+    return PostComment(
+        id=f"bsky-{rkey}",
+        author=author.get("displayName") or handle,
+        author_handle=f"@{handle}",
+        text=text,
+        url=f"https://bsky.app/profile/{handle}/post/{rkey}",
+        created_at=record.get("createdAt") or datetime.now(timezone.utc).isoformat(),
+        likes=int(item.get("likeCount", 0) or 0),
+    )
+
+
+def _append_comment_unique(post: RawPost, comment: Optional[PostComment]) -> None:
+    if not comment or comment.id == post.id:
+        return
+    if any(c.id == comment.id for c in post.comments):
+        return
+    post.comments.append(comment)
+
+
 async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
     q = query.strip()
     token = await ensure_fresh_access_token("bluesky")
@@ -471,48 +551,68 @@ async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[
                 code = resp.status_code if resp is not None else "unknown"
                 return [], {"status": "error", "detail": f"HTTP {code}", "count": 0}
 
-            results: List[RawPost] = []
+            posts_by_uri: Dict[str, RawPost] = {}
+            pending_replies: List[Tuple[str, PostComment]] = []
+
             for entry, is_feed_view in merged_entries[:limit]:
                 item = entry.get("post", entry) if is_feed_view else entry
                 reason = entry.get("reason") or {} if is_feed_view else {}
-                is_repost = reason.get("$type") == "app.bsky.feed.defs#reasonRepost"
-                record = item.get("record", {})
-                author = item.get("author", {})
-                text = (record.get("text") or "").strip()
-                if not text:
+                record = item.get("record") or {}
+                item_uri = str(item.get("uri") or "")
+
+                reply_view = (entry.get("reply") or {}) if is_feed_view else {}
+                reply_rec = record.get("reply") or {}
+                parent_uri = str((reply_rec.get("parent") or {}).get("uri") or "")
+                root_uri = str((reply_rec.get("root") or {}).get("uri") or "")
+                is_reply = bool(reply_view.get("parent") or parent_uri)
+
+                if not is_reply:
+                    built = _bsky_raw_post(item, reason=reason)
+                    if built and item_uri not in posts_by_uri:
+                        posts_by_uri[item_uri or built.id] = built
                     continue
 
-                embed = item.get("embed") or {}
-                bsky_media = _extract_bsky_media(embed)
-                ext_urls = _extract_bsky_facet_urls(record)
-                ext_card = (embed.get("external") or {}).get("uri")
-                if ext_card and ext_card not in ext_urls:
-                    ext_urls.append(ext_card)
-                for u in URL_RE.findall(text):
-                    if u not in ext_urls:
-                        ext_urls.append(u)
+                comment = _bsky_comment(item)
+                if not comment:
+                    continue
 
-                handle = author.get("handle", "bsky.user")
-                uri = item.get("uri", "")
-                rkey = uri.split("/")[-1] if uri else uuid.uuid4().hex[:8]
-                results.append(
-                    RawPost(
-                        id=f"bsky-{rkey}",
-                        platform=Platform.BLUESKY,
-                        author=author.get("displayName") or handle,
-                        author_handle=f"@{handle}",
-                        url=f"https://bsky.app/profile/{handle}/post/{rkey}",
-                        created_at=record.get("createdAt") or datetime.now(timezone.utc).isoformat(),
-                        text=text,
-                        is_repost=is_repost,
-                        external_urls=ext_urls,
-                        media_type="image" if bsky_media else "text",
-                        metadata={"media": bsky_media} if bsky_media else {},
-                        likes=int(item.get("likeCount", 0) or 0),
-                        reposts=int(item.get("repostCount", 0) or 0),
-                        replies=int(item.get("replyCount", 0) or 0),
-                    )
+                root_view = reply_view.get("root") if isinstance(reply_view.get("root"), dict) else None
+                parent_view = reply_view.get("parent") if isinstance(reply_view.get("parent"), dict) else None
+                anchor_view = root_view if (root_view and root_view.get("record")) else parent_view
+
+                if anchor_view and anchor_view.get("record"):
+                    anchor_uri = str(anchor_view.get("uri") or root_uri or parent_uri)
+                    parent_post = posts_by_uri.get(anchor_uri)
+                    if parent_post is None:
+                        parent_post = _bsky_raw_post(anchor_view)
+                        if parent_post:
+                            posts_by_uri[anchor_uri] = parent_post
+                    if parent_post:
+                        if parent_view and root_view and parent_view.get("uri") != root_view.get("uri"):
+                            _append_comment_unique(parent_post, _bsky_comment(parent_view))
+                        _append_comment_unique(parent_post, comment)
+                elif root_uri or parent_uri:
+                    pending_replies.append((root_uri or parent_uri, comment))
+
+            missing_uris = list({u for u, _ in pending_replies if u and u not in posts_by_uri})[:15]
+            if missing_uris:
+                gp_resp = await client.get(
+                    "https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts",
+                    params=[("uris", u) for u in missing_uris],
                 )
+                if gp_resp.status_code == 200:
+                    for pv in gp_resp.json().get("posts", []):
+                        puri = str(pv.get("uri") or "")
+                        built_parent = _bsky_raw_post(pv)
+                        if puri and built_parent and puri not in posts_by_uri:
+                            posts_by_uri[puri] = built_parent
+
+            for target_uri, comment in pending_replies:
+                parent_post = posts_by_uri.get(target_uri)
+                if parent_post:
+                    _append_comment_unique(parent_post, comment)
+
+            results = list(posts_by_uri.values())
             return results, {"status": "ok", "count": len(results)}
     except Exception as exc:
         return [], {"status": "error", "detail": str(exc), "count": 0}
@@ -523,11 +623,86 @@ async def fetch_bluesky_posts(query: str, limit: int = 8) -> List[RawPost]:
     return posts
 
 
+def _masto_raw_post(item: Dict[str, Any]) -> Optional[RawPost]:
+    reblog = item.get("reblog")
+    source_item = reblog or item
+    raw_html = source_item.get("content", "")
+    text, ext_urls = _clean_mastodon_html(raw_html)
+    card = source_item.get("card") or {}
+    card_url = _clean_external_url(card.get("url") or "")
+    if card_url and card_url not in ext_urls:
+        ext_urls.insert(0, card_url)
+    if not text:
+        text = (card.get("title") or card.get("description") or "").strip()
+    if not text:
+        return None
+
+    acct = source_item.get("account", {})
+    booster = item.get("account", {}) if reblog else {}
+
+    masto_media = []
+    for attachment in source_item.get("media_attachments") or []:
+        kind = (attachment.get("type") or "image").lower()
+        media_url = attachment.get("url") or attachment.get("preview_url") or ""
+        if media_url:
+            masto_media.append({
+                "type": kind if kind in {"image", "video", "audio"} else "link",
+                "url": media_url,
+                "thumbnail": attachment.get("preview_url"),
+                "alt": attachment.get("description") or "",
+            })
+    if card_url and not any(m.get("type") == "link" for m in masto_media):
+        masto_media.append({
+            "type": "link",
+            "url": card_url,
+            "title": (card.get("title") or "").strip(),
+            "description": (card.get("description") or "").strip(),
+            "thumbnail": card.get("image") or "",
+            "domain": _url_domain(card_url) or (card.get("provider_name") or "").strip(),
+        })
+    media_type = masto_media[0]["type"] if len(masto_media) == 1 else ("mixed" if masto_media else "text")
+    return RawPost(
+        id=f"masto-{source_item.get('id', uuid.uuid4().hex[:8])}",
+        platform=Platform.MASTODON,
+        author=acct.get("display_name") or acct.get("username", "mastodon"),
+        author_handle=f"@{acct.get('acct', 'user')}",
+        author_followers=int(acct.get("followers_count", 0) or 0),
+        url=source_item.get("url") or item.get("url") or "",
+        created_at=source_item.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        text=text,
+        language=source_item.get("language"),
+        is_repost=bool(reblog),
+        reposted_from=f"@{booster.get('acct')}" if reblog and booster.get("acct") else None,
+        external_urls=ext_urls,
+        media_type=media_type,
+        likes=int(source_item.get("favourites_count", 0) or 0),
+        reposts=int(source_item.get("reblogs_count", 0) or 0),
+        replies=int(source_item.get("replies_count", 0) or 0),
+        metadata={"media": masto_media} if masto_media else {},
+    )
+
+
+def _masto_comment(source_item: Dict[str, Any]) -> Optional[PostComment]:
+    text, _ = _clean_mastodon_html(source_item.get("content", ""))
+    if not text:
+        return None
+    acct = source_item.get("account", {})
+    return PostComment(
+        id=f"masto-{source_item.get('id', uuid.uuid4().hex[:8])}",
+        author=acct.get("display_name") or acct.get("username", "mastodon"),
+        author_handle=f"@{acct.get('acct', 'user')}",
+        text=text,
+        url=source_item.get("url") or "",
+        created_at=source_item.get("created_at") or datetime.now(timezone.utc).isoformat(),
+        likes=int(source_item.get("favourites_count", 0) or 0),
+    )
+
+
 async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
     q = query.strip()
     token_rec = get_token_record("mastodon")
+    host = str(token_rec.get("instance") or "mastodon.social") if token_rec else "mastodon.social"
     if token_rec and not q:
-        host = str(token_rec.get("instance") or "mastodon.social")
         url = f"https://{host}/api/v1/timelines/home"
         req_headers = {
             "Accept": "application/json",
@@ -543,7 +718,6 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
             resp = await client.get(url, params={"limit": limit})
             rows: List[Dict[str, Any]] = resp.json() if resp.status_code == 200 else []
             if token_rec and not q and len(rows) < limit:
-                host = str(token_rec.get("instance") or "mastodon.social")
                 pub_resp = await client.get(f"https://{host}/api/v1/timelines/public", params={"limit": limit})
                 if pub_resp.status_code == 200:
                     seen_ids = {str(r.get("id") or "") for r in rows}
@@ -557,66 +731,44 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                     resp = pub_resp
             if not rows and resp.status_code != 200:
                 return [], {"status": "error", "detail": f"HTTP {resp.status_code}", "count": 0}
-            results: List[RawPost] = []
+
+            posts_by_id: Dict[str, RawPost] = {}
+            pending_replies: List[Tuple[str, PostComment]] = []
+
             for item in rows[:limit]:
-                reblog = item.get("reblog")
-                source_item = reblog or item
-                raw_html = source_item.get("content", "")
-                text, ext_urls = _clean_mastodon_html(raw_html)
-                card = source_item.get("card") or {}
-                card_url = _clean_external_url(card.get("url") or "")
-                if card_url and card_url not in ext_urls:
-                    ext_urls.insert(0, card_url)
-                if not text:
-                    text = (card.get("title") or card.get("description") or "").strip()
-                if not text:
-                    continue
+                source_item = item.get("reblog") or item
+                sid = str(source_item.get("id") or "")
+                parent_id = str(source_item.get("in_reply_to_id") or "").strip()
 
-                acct = source_item.get("account", {})
-                booster = item.get("account", {}) if reblog else {}
+                if not parent_id:
+                    built = _masto_raw_post(item)
+                    if built and sid not in posts_by_id:
+                        posts_by_id[sid or built.id] = built
+                else:
+                    comment = _masto_comment(source_item)
+                    if comment:
+                        pending_replies.append((parent_id, comment))
 
-                masto_media = []
-                for attachment in source_item.get("media_attachments") or []:
-                    kind = (attachment.get("type") or "image").lower()
-                    media_url = attachment.get("url") or attachment.get("preview_url") or ""
-                    if media_url:
-                        masto_media.append({
-                            "type": kind if kind in {"image", "video", "audio"} else "link",
-                            "url": media_url,
-                            "thumbnail": attachment.get("preview_url"),
-                            "alt": attachment.get("description") or "",
-                        })
-                if card_url and not any(m.get("type") == "link" for m in masto_media):
-                    masto_media.append({
-                        "type": "link",
-                        "url": card_url,
-                        "title": (card.get("title") or "").strip(),
-                        "description": (card.get("description") or "").strip(),
-                        "thumbnail": card.get("image") or "",
-                        "domain": _url_domain(card_url) or (card.get("provider_name") or "").strip(),
-                    })
-                media_type = masto_media[0]["type"] if len(masto_media) == 1 else ("mixed" if masto_media else "text")
-                results.append(
-                    RawPost(
-                        id=f"masto-{source_item.get('id', uuid.uuid4().hex[:8])}",
-                        platform=Platform.MASTODON,
-                        author=acct.get("display_name") or acct.get("username", "mastodon"),
-                        author_handle=f"@{acct.get('acct', 'user')}",
-                        author_followers=int(acct.get("followers_count", 0) or 0),
-                        url=source_item.get("url") or item.get("url") or "",
-                        created_at=source_item.get("created_at") or datetime.now(timezone.utc).isoformat(),
-                        text=text,
-                        language=source_item.get("language"),
-                        is_repost=bool(reblog),
-                        reposted_from=f"@{booster.get('acct')}" if reblog and booster.get("acct") else None,
-                        external_urls=ext_urls,
-                        media_type=media_type,
-                        likes=int(source_item.get("favourites_count", 0) or 0),
-                        reposts=int(source_item.get("reblogs_count", 0) or 0),
-                        replies=int(source_item.get("replies_count", 0) or 0),
-                        metadata={"media": masto_media} if masto_media else {},
-                    )
+            missing_parent_ids = list({pid for pid, _ in pending_replies if pid and pid not in posts_by_id})[:8]
+            if missing_parent_ids:
+                parent_resps = await asyncio.gather(
+                    *(client.get(f"https://{host}/api/v1/statuses/{pid}") for pid in missing_parent_ids),
+                    return_exceptions=True,
                 )
+                for pid, presp in zip(missing_parent_ids, parent_resps):
+                    if isinstance(presp, Exception) or presp.status_code != 200:
+                        continue
+                    pjson = presp.json()
+                    built_parent = _masto_raw_post(pjson)
+                    if built_parent and pid not in posts_by_id:
+                        posts_by_id[pid] = built_parent
+
+            for pid, comment in pending_replies:
+                parent_post = posts_by_id.get(pid)
+                if parent_post:
+                    _append_comment_unique(parent_post, comment)
+
+            results = list(posts_by_id.values())
             return results, {"status": "ok", "count": len(results)}
     except Exception as exc:
         return [], {"status": "error", "detail": str(exc), "count": 0}

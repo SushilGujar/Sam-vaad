@@ -24,6 +24,19 @@ class Strictness(str, Enum):
     STRICT = "strict"
 
 
+class PostComment(BaseModel):
+    id: str
+    author: str
+    author_handle: str = ""
+    text: str
+    translated_text: Optional[str] = None
+    detected_language: Optional[str] = None
+    is_translated: bool = False
+    url: str = ""
+    created_at: str = ""
+    likes: int = 0
+
+
 class RawPost(BaseModel):
     id: str
     platform: Platform
@@ -45,6 +58,7 @@ class RawPost(BaseModel):
     views: int = 0
     media_type: str = "text"
     metadata: Dict[str, Any] = Field(default_factory=dict)
+    comments: List[PostComment] = Field(default_factory=list)
 
 
 class FactBreakdown(BaseModel):
@@ -86,6 +100,7 @@ class ProcessedPost(BaseModel):
     is_translated: bool
     translation_engine: str
     originality_status: str  # "original" | "duplicate" | "repost"
+    quoted_text: Optional[str] = None
     duplicate_of_id: Optional[str] = None
     duplicate_count: int = 0
     suppressed_platforms: List[str] = Field(default_factory=list)
@@ -107,6 +122,7 @@ class ProcessedPost(BaseModel):
     endorsements: int = 0
     view_sessions: int = 0
     community_notes: List[CommunityNote] = Field(default_factory=list)
+    comments: List[PostComment] = Field(default_factory=list)
 
 
 class SleepingItem(BaseModel):
