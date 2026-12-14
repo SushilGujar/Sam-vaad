@@ -176,67 +176,86 @@ COMMON_TOPIC_STOP = {
 GENERIC_HANDLE_STOP = {"@user", "@member", "@redditor", "@connected", "@threads_user", "@x", "@mastodon"}
 
 
-def _extract_trending_topics(original_posts: List[ProcessedPost], max_topics: int = 12) -> List[TrendingTopic]:
+def _extract_trending_topics(
+    original_posts: List[ProcessedPost],
+    max_topics: int = 12,
+) -> tuple[List[TrendingTopic], List[TrendingTopic]]:
     """
-    Extract high-signal trending items emphasizing:
-    - @handles (authors & in-text mentions)
-    - Special names (acronyms, CamelCase, proper-noun phrases, hashtags)
-    - Uncommon domain vocabulary (filtering out day-to-day/trivial words)
+    Extract two separate heatmaps from deduplicated, non-noise originals:
+    1. Subject & news topics: special names, acronyms, CamelCase, proper-noun phrases, and uncommon domain words
+    2. Handles & hashtags: @handles (authors, commenters & mentions) and #hashtags
     """
-    post_sets: Dict[str, set[str]] = {}
-    topic_weights: Dict[str, float] = {}
-    topic_scores: Dict[str, List[int]] = {}
-    canonical_label: Dict[str, str] = {}
+    subj_posts: Dict[str, set[str]] = {}
+    subj_weights: Dict[str, float] = {}
+    subj_scores: Dict[str, List[int]] = {}
+    subj_labels: Dict[str, str] = {}
 
-    def _add_candidate(raw_label: str, post_id: str, fact_score: int, weight: float) -> None:
+    social_posts: Dict[str, set[str]] = {}
+    social_weights: Dict[str, float] = {}
+    social_scores: Dict[str, List[int]] = {}
+    social_labels: Dict[str, str] = {}
+
+    def _add(
+        raw_label: str,
+        post_id: str,
+        fact_score: int,
+        weight: float,
+        *,
+        is_social: bool = False,
+    ) -> None:
         label = raw_label.strip(".,:;!?()[]{}\"'")
-        if len(label) < 3:
+        if len(label) < (2 if is_social else 3):
             return
         key = label.lower()
-        if key in COMMON_TOPIC_STOP or key.startswith("http"):
+        clean_cmp = key.lstrip("@#")
+        if clean_cmp in COMMON_TOPIC_STOP or key.startswith("http"):
             return
-        seen_posts = post_sets.setdefault(key, set())
+        posts_map = social_posts if is_social else subj_posts
+        weights_map = social_weights if is_social else subj_weights
+        scores_map = social_scores if is_social else subj_scores
+        labels_map = social_labels if is_social else subj_labels
+
+        seen_posts = posts_map.setdefault(key, set())
         if post_id not in seen_posts:
             seen_posts.add(post_id)
-            topic_scores.setdefault(key, []).append(fact_score)
-            topic_weights[key] = topic_weights.get(key, 0.0) + weight
-        else:
-            topic_weights[key] = max(topic_weights.get(key, 0.0), topic_weights.get(key, 0.0))
-        prev = canonical_label.get(key)
+            scores_map.setdefault(key, []).append(fact_score)
+            weights_map[key] = weights_map.get(key, 0.0) + weight
+        prev = labels_map.get(key)
         if not prev or (label != key and prev == key):
-            canonical_label[key] = label
+            labels_map[key] = label
 
     for op in original_posts:
         text = op.translated_text or op.canonical_text or op.original_text or ""
+        raw_for_tags = op.original_text or text
         if op.comments:
             text = f"{text}\n" + "\n".join((c.translated_text or c.text) for c in op.comments)
+            raw_for_tags = f"{raw_for_tags}\n" + "\n".join(c.text for c in op.comments)
 
-        # 1. Handles (author handle + @mentions inside text)
+        # Social heatmap: author handles, comment handles, @mentions, and #hashtags
         ah = (op.author_handle or "").strip()
         if ah and ah.startswith("@") and ah.lower() not in GENERIC_HANDLE_STOP and len(ah) >= 4:
-            # Show concise @handle for Bluesky/Mastodon while staying searchable against author_handle
-            _add_candidate(ah, op.id, op.fact_score, 1.55 if len(op.external_urls) > 0 or op.fact_score >= 60 else 1.2)
-        for m in re.findall(r"(?<![A-Za-z0-9._-])@[A-Za-z][A-Za-z0-9_.-]{2,38}", text):
+            _add(ah, op.id, op.fact_score, 1.55 if len(op.external_urls) > 0 or op.fact_score >= 60 else 1.2, is_social=True)
+        for c in op.comments or []:
+            ch = (c.author_handle or "").strip()
+            if ch and ch.startswith("@") and ch.lower() not in GENERIC_HANDLE_STOP and len(ch) >= 4:
+                _add(ch, op.id, op.fact_score, 1.35, is_social=True)
+        for m in re.findall(r"(?<![A-Za-z0-9._-])@[A-Za-z][A-Za-z0-9_.-]{2,38}", raw_for_tags):
             if m.lower() not in GENERIC_HANDLE_STOP:
-                _add_candidate(m, op.id, op.fact_score, 2.0)
+                _add(m, op.id, op.fact_score, 2.0, is_social=True)
+        for tag in re.findall(r"(?<![A-Za-z0-9_])#[A-Za-z][A-Za-z0-9_-]{2,28}", raw_for_tags):
+            if tag[1:].lower() not in COMMON_TOPIC_STOP:
+                _add(tag, op.id, op.fact_score, 1.9, is_social=True)
 
-        # 2. Hashtags (#Topic)
-        for tag in re.findall(r"(?<![A-Za-z0-9_])#[A-Za-z][A-Za-z0-9_-]{2,28}", text):
-            raw_tag = tag[1:]
-            if raw_tag.lower() not in COMMON_TOPIC_STOP:
-                _add_candidate(tag, op.id, op.fact_score, 1.85)
-
-        # 3. Special multi-word Proper Names (e.g. "European Climate", "Arctic Station", "PostgreSQL 18")
+        # Subject & news heatmap: Special multi-word Proper Names, Acronyms, CamelCase, mid-sentence Proper Nouns, uncommon words
         for phrase in re.findall(r"\b[A-Z][A-Za-z0-9-]{2,}(?:\s+(?:[A-Z][A-Za-z0-9-]{2,}|[0-9]{2,4})){1,2}\b", text):
             parts = phrase.split()
             if any(p.lower() in COMMON_TOPIC_STOP for p in parts):
                 continue
-            _add_candidate(phrase, op.id, op.fact_score, 2.5)
+            _add(phrase, op.id, op.fact_score, 2.5)
 
-        # 4. Acronyms, CamelCase, alphanumeric names, & mid-sentence Proper Nouns
         for sp in re.findall(r"\b(?:[A-Z]{2,}[A-Za-z0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9-]*|[A-Z][a-zA-Z]*[0-9]+[A-Za-z0-9-]*)\b", text):
             if sp.lower() not in COMMON_TOPIC_STOP and len(sp) >= 2:
-                _add_candidate(sp, op.id, op.fact_score, 2.4)
+                _add(sp, op.id, op.fact_score, 2.4)
 
         for match in re.finditer(r"\b([A-Z][a-z]{3,})\b", text):
             word = match.group(1)
@@ -247,46 +266,50 @@ def _extract_trending_topics(original_posts: List[ProcessedPost], max_topics: in
             preceding = text[:start_idx]
             is_sentence_start = start_idx == 0 or bool(re.search(r"[.!?\n]\s*$", preceding))
             if not is_sentence_start:
-                _add_candidate(word, op.id, op.fact_score, 2.1)
+                _add(word, op.id, op.fact_score, 2.1)
 
-        # 5. Uncommon / technical domain words (>= 7 chars, not in everyday stop list)
         for uw in re.findall(r"\b[a-z][a-z0-9-]{6,}\b", text):
             if uw in COMMON_TOPIC_STOP or uw.startswith("http"):
                 continue
             if uw.endswith(("ingly", "edly", "fulness")):
                 continue
             weight = 1.65 if ("-" in uw or len(uw) >= 10) else 1.35
-            _add_candidate(uw.capitalize(), op.id, op.fact_score, weight)
+            _add(uw.capitalize(), op.id, op.fact_score, weight)
 
-    ranked_keys = sorted(
-        post_sets.keys(),
-        key=lambda k: (topic_weights[k], len(post_sets[k]), sum(topic_scores[k]) / len(topic_scores[k])),
-        reverse=True,
-    )
-
-    selected: List[TrendingTopic] = []
-    handle_count = 0
-    for k in ranked_keys:
-        label = canonical_label[k]
-        is_handle = label.startswith("@")
-        if is_handle:
-            if handle_count >= 3:
-                continue
-            handle_count += 1
-        # Avoid emitting a standalone unigram if a multi-word proper phrase containing it was already chosen
-        if not is_handle and " " not in label:
-            if any(" " in s.topic and k in {part.lower() for part in s.topic.split()} for s in selected):
-                continue
-        selected.append(
-            TrendingTopic(
-                topic=label,
-                post_count=len(post_sets[k]),
-                avg_fact_score=round(sum(topic_scores[k]) / len(topic_scores[k])),
-            )
+    def _finalize(
+        posts_map: Dict[str, set[str]],
+        weights_map: Dict[str, float],
+        scores_map: Dict[str, List[int]],
+        labels_map: Dict[str, str],
+        *,
+        dedup_phrases: bool,
+    ) -> List[TrendingTopic]:
+        ranked = sorted(
+            posts_map.keys(),
+            key=lambda k: (weights_map[k], len(posts_map[k]), sum(scores_map[k]) / len(scores_map[k])),
+            reverse=True,
         )
-        if len(selected) >= max_topics:
-            break
-    return selected
+        out: List[TrendingTopic] = []
+        for k in ranked:
+            label = labels_map[k]
+            if dedup_phrases and " " not in label:
+                if any(" " in s.topic and k in {part.lower() for part in s.topic.split()} for s in out):
+                    continue
+            out.append(
+                TrendingTopic(
+                    topic=label,
+                    post_count=len(posts_map[k]),
+                    avg_fact_score=round(sum(scores_map[k]) / len(scores_map[k])),
+                )
+            )
+            if len(out) >= max_topics:
+                break
+        return out
+
+    return (
+        _finalize(subj_posts, subj_weights, subj_scores, subj_labels, dedup_phrases=True),
+        _finalize(social_posts, social_weights, social_scores, social_labels, dedup_phrases=False),
+    )
 
 
 async def process_feed(req: FeedRequest) -> FeedResponse:
@@ -605,9 +628,10 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
 
     original_posts.sort(key=_post_sort_key, reverse=True)
 
-    # Anti-bot trending topics extracted solely from deduplicated, non-noise originals:
-    # prioritize special names, @handles, and uncommon domain words over day-to-day words.
-    trending_topics = _extract_trending_topics(original_posts)
+    # Anti-bot trending heatmaps extracted solely from deduplicated, non-noise originals:
+    # 1. Subject & news (special names, proper nouns, uncommon words)
+    # 2. Handles & hashtags (@handles & #hashtags)
+    trending_topics, trending_handles_tags = _extract_trending_topics(original_posts)
 
     avg_fact = (
         round(sum(p.fact_score for p in original_posts) / len(original_posts), 1)
@@ -643,5 +667,6 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
         stats=stats,
         engines_used=engines_used,
         trending_topics=trending_topics,
+        trending_handles_tags=trending_handles_tags,
         connector_status=connector_status,
     )

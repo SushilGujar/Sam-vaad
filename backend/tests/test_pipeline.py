@@ -326,7 +326,7 @@ class TestVerityFeedPipeline(unittest.TestCase):
                         platform=Platform.BLUESKY,
                         author="PG Core",
                         author_handle="@pg_core.bsky.social",
-                        text="Everyone this morning watching videos actually noticed PostgreSQL 18 vacuuming photovoltaic telemetry faster with @cern_official.",
+                        text="Everyone this morning watching videos actually noticed PostgreSQL 18 vacuuming photovoltaic telemetry faster with @cern_official #Superconductivity.",
                     ),
                 ]
                 res = asyncio.run(
@@ -344,9 +344,16 @@ class TestVerityFeedPipeline(unittest.TestCase):
                 lowered = {t.lower() for t in topics}
                 for trivial in ("people", "today", "really", "should", "thinking", "things", "everyone", "morning", "watching", "videos", "actually"):
                     self.assertNotIn(trivial, lowered)
-                self.assertTrue(any("@cern_official" in t for t in topics))
+                # Subject heatmap stays clean (no @handles or #hashtags mixed in)
+                self.assertFalse(any(t.startswith(("@", "#")) for t in topics))
                 self.assertTrue(any("CERN" in t or "PostgreSQL" in t for t in topics))
                 self.assertTrue(any(w in lowered for w in ("luminosity", "photovoltaic")))
+
+                # Secondary Handles & Hashtags heatmap holds @handles and #hashtags
+                social = [t.topic for t in res.trending_handles_tags]
+                self.assertTrue(any("@cern_official" in t for t in social))
+                self.assertTrue(any("@pg_core.bsky.social" in t for t in social))
+                self.assertTrue(any("#Superconductivity" in t for t in social))
             finally:
                 if prev is None:
                     os.environ.pop("SAMVAD_DB_PATH", None)

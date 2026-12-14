@@ -203,6 +203,7 @@ class FeedResponse(BaseModel):
     stats: PipelineStats
     engines_used: Dict[str, str]
     trending_topics: List[TrendingTopic] = Field(default_factory=list)
+    trending_handles_tags: List[TrendingTopic] = Field(default_factory=list)
     connector_status: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
 

@@ -1613,13 +1613,21 @@
   .trends-rail {
     container: trends / inline-size;
     display: grid;
-    gap: 0.7rem;
+    gap: 0.9rem;
     padding: 0.25rem 0.15rem;
     background: transparent;
     border: none;
   }
   .trends-rail[hidden] {
     display: none;
+  }
+  .trends-section {
+    display: grid;
+    gap: 0.65rem;
+  }
+  .trends-section--social {
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
   }
   .trends-rail__head {
     display: flex;

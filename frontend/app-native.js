@@ -734,27 +734,20 @@ async function loadFeed({ background = false } = {}) {
   }
 }
 
-function renderTrending(topics) {
-  const rail = document.getElementById('trending-bar');
-  if (!rail) return;
-  rail.replaceChildren();
-  if (!topics?.length) {
-    rail.hidden = true;
-    return;
-  }
-  rail.hidden = false;
-
+function appendHeatmapSection(rail, titleText, items, sectionClass = 'trends-section') {
+  if (!items?.length) return;
+  const section = el('div', { className: sectionClass });
   const head = el('div', { className: 'trends-rail__head' });
-  head.append(el('h2', { className: 'trends-rail__title', textContent: t('trends.title') }));
-  rail.append(head);
+  head.append(el('h2', { className: 'trends-rail__title', textContent: titleText }));
+  section.append(head);
 
-  const counts = topics.map((t) => Math.max(1, Number(t.post_count || 1)));
+  const counts = items.map((t) => Math.max(1, Number(t.post_count || 1)));
   const maxCount = Math.max(...counts);
   const minCount = Math.min(...counts);
   const span = Math.max(1, maxCount - minCount);
 
   const grid = el('div', { className: 'trends-heatmap' });
-  topics.forEach((item, idx) => {
+  items.forEach((item, idx) => {
     const count = Math.max(1, Number(item.post_count || 1));
     const countRatio = maxCount === minCount ? 1 : (count - minCount) / span;
     let heatLevel = 1;
@@ -793,7 +786,23 @@ function renderTrending(topics) {
     grid.append(tile);
   });
 
-  rail.append(grid);
+  section.append(grid);
+  rail.append(section);
+}
+
+function renderTrending(subjectTopics, handleTagTopics = []) {
+  const rail = document.getElementById('trending-bar');
+  if (!rail) return;
+  rail.replaceChildren();
+  const hasSubjects = Boolean(subjectTopics?.length);
+  const hasHandles = Boolean(handleTagTopics?.length);
+  if (!hasSubjects && !hasHandles) {
+    rail.hidden = true;
+    return;
+  }
+  rail.hidden = false;
+  appendHeatmapSection(rail, t('trends.title'), subjectTopics, 'trends-section');
+  appendHeatmapSection(rail, t('trends.handlesTitle'), handleTagTopics, 'trends-section trends-section--social');
 }
 
 function deriveTrendingFromPosts(posts) {
@@ -843,44 +852,73 @@ function deriveTrendingFromPosts(posts) {
     'working', 'works', 'world', 'would', 'writing', 'written', 'wrong', 'wrote', 'years',
     'yesterday', 'young',
   ]);
-  const weights = new Map();
-  const counts = new Map();
-  const labels = new Map();
+  const subjWeights = new Map();
+  const subjCounts = new Map();
+  const subjLabels = new Map();
+  const socialWeights = new Map();
+  const socialCounts = new Map();
+  const socialLabels = new Map();
 
-  const add = (raw, weight, seenInPost) => {
+  const add = (raw, weight, seenInPost, isSocial = false) => {
     const clean = String(raw || '').replace(/^[("']|[.,:;!?()[\]{}"']+$/g, '').trim();
-    if (clean.length < 3) return;
+    if (clean.length < (isSocial ? 2 : 3)) return;
     const k = clean.toLowerCase();
-    if (stop.has(k) || k.startsWith('http') || seenInPost.has(k)) return;
+    const cmp = k.replace(/^[@#]/, '');
+    if (stop.has(cmp) || k.startsWith('http') || seenInPost.has(k)) return;
     seenInPost.add(k);
-    counts.set(k, (counts.get(k) || 0) + 1);
-    weights.set(k, (weights.get(k) || 0) + weight);
-    const prev = labels.get(k);
-    if (!prev || (clean !== k && prev === k)) labels.set(k, clean);
+    const cMap = isSocial ? socialCounts : subjCounts;
+    const wMap = isSocial ? socialWeights : subjWeights;
+    const lMap = isSocial ? socialLabels : subjLabels;
+    cMap.set(k, (cMap.get(k) || 0) + 1);
+    wMap.set(k, (wMap.get(k) || 0) + weight);
+    const prev = lMap.get(k);
+    if (!prev || (clean !== k && prev === k)) lMap.set(k, clean);
   };
 
   for (const post of posts || []) {
-    const seen = new Set();
+    const seenSubj = new Set();
+    const seenSocial = new Set();
     const commentText = (post.comments || []).map((c) => c.translated_text || c.text || '').join(' ');
     const text = `${String(post.translated_text || post.canonical_text || '')} ${commentText}`;
+    const rawTags = `${String(post.original_text || text)} ${(post.comments || []).map((c) => c.text || '').join(' ')}`;
+
     if (post.author_handle && post.author_handle.startsWith('@') && post.author_handle.length >= 4) {
-      add(post.author_handle, 1.35, seen);
+      add(post.author_handle, 1.35, seenSocial, true);
     }
-    for (const m of text.match(/(?<![A-Za-z0-9._-])@[A-Za-z][A-Za-z0-9_.-]{2,38}/g) || []) add(m, 2.0, seen);
+    for (const c of post.comments || []) {
+      if (c.author_handle && c.author_handle.startsWith('@') && c.author_handle.length >= 4) {
+        add(c.author_handle, 1.35, seenSocial, true);
+      }
+    }
+    for (const m of rawTags.match(/(?<![A-Za-z0-9._-])@[A-Za-z][A-Za-z0-9_.-]{2,38}/g) || []) add(m, 2.0, seenSocial, true);
+    for (const h of rawTags.match(/(?<![A-Za-z0-9_])#[A-Za-z][A-Za-z0-9_-]{2,28}/g) || []) add(h, 1.9, seenSocial, true);
+
     for (const p of text.match(/\b[A-Z][A-Za-z0-9-]{2,}(?:\s+(?:[A-Z][A-Za-z0-9-]{2,}|[0-9]{2,4})){1,2}\b/g) || []) {
-      if (!p.split(/\s+/).some((w) => stop.has(w.toLowerCase()))) add(p, 2.5, seen);
+      if (!p.split(/\s+/).some((w) => stop.has(w.toLowerCase()))) add(p, 2.5, seenSubj, false);
     }
     for (const s of text.match(/\b(?:[A-Z]{2,}[A-Za-z0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9-]*|[A-Z][a-zA-Z]*[0-9]+[A-Za-z0-9-]*)\b/g) || []) {
-      add(s, 2.4, seen);
+      add(s, 2.4, seenSubj, false);
     }
     for (const u of text.match(/\b[a-z][a-z0-9-]{6,}\b/g) || []) {
-      add(u[0].toUpperCase() + u.slice(1), u.includes('-') || u.length >= 10 ? 1.65 : 1.35, seen);
+      add(u[0].toUpperCase() + u.slice(1), u.includes('-') || u.length >= 10 ? 1.65 : 1.35, seenSubj, false);
     }
   }
-  return Array.from(counts.entries())
-    .sort((a, b) => (weights.get(b[0]) || 0) - (weights.get(a[0]) || 0))
-    .slice(0, 12)
-    .map(([k, post_count]) => ({ topic: labels.get(k) || k, post_count }));
+  const toList = (cMap, wMap, lMap) =>
+    Array.from(cMap.entries())
+      .sort((a, b) => (wMap.get(b[0]) || 0) - (wMap.get(a[0]) || 0))
+      .slice(0, 12)
+      .map(([k, post_count]) => ({ topic: lMap.get(k) || k, post_count }));
+  return {
+    subjects: toList(subjCounts, subjWeights, subjLabels),
+    handlesTags: toList(socialCounts, socialWeights, socialLabels),
+  };
+}
+
+function renderHeatmapsForData(data, allPosts) {
+  const derived = deriveTrendingFromPosts(allPosts);
+  const subjects = data.trending_topics?.length ? data.trending_topics : derived.subjects;
+  const handlesTags = data.trending_handles_tags?.length ? data.trending_handles_tags : derived.handlesTags;
+  renderTrending(subjects, handlesTags);
 }
 
 function applyBackgroundUpdate(data) {
@@ -897,8 +935,7 @@ function applyBackgroundUpdate(data) {
   document.getElementById('count-duplicates').textContent = String(dups.length);
   document.getElementById('count-noise').textContent = String(noise.length);
 
-  const topics = data.trending_topics?.length ? data.trending_topics : deriveTrendingFromPosts(allPosts);
-  renderTrending(topics);
+  renderHeatmapsForData(data, allPosts);
   if (state.activeTab !== 'saved') {
     renderPostList(document.getElementById('panel-saved'), savedPosts, 'Bookmark posts or follow authors to build your personal stream.', false);
   }
@@ -941,8 +978,7 @@ function renderAll(data) {
   document.getElementById('count-duplicates').textContent = String(dups.length);
   document.getElementById('count-noise').textContent = String(noise.length);
 
-  const topics = data.trending_topics?.length ? data.trending_topics : deriveTrendingFromPosts(allPosts);
-  renderTrending(topics);
+  renderHeatmapsForData(data, allPosts);
   renderPostList(document.getElementById('panel-original'), allPosts, 'No unseen posts right now — check the Sleeping tab or pull fresh feeds.', true);
   renderPostList(document.getElementById('panel-saved'), savedPosts, 'Bookmark posts or follow authors to build your personal stream.', false);
   renderSleeping(document.getElementById('panel-sleeping'), sleeping);
