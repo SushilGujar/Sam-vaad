@@ -850,6 +850,142 @@ class TestConnectors(unittest.TestCase):
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev_db
 
+    def test_quote_retweets_and_reposts_show_original_post_with_comment(self) -> None:
+        from app.schemas import FeedRequest, Platform
+        from app.services.pipeline import process_feed
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            prev_x = os.environ.get("X_BEARER_TOKEN")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "quote_test.db")
+            os.environ["X_BEARER_TOKEN"] = "x-tok-test"
+            try:
+                async def fake_get(self, url, params=None, headers=None):
+                    if "app.bsky.feed.getFeed" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "feed": [
+                                    # Repost of a quote-post with recordWithMedia embed
+                                    {
+                                        "post": {
+                                            "uri": "at://did:plc:q1/app.bsky.feed.post/quoter1",
+                                            "author": {"displayName": "Quoter", "handle": "quoter.bsky.social"},
+                                            "record": {"text": "Must read thread on grid inverters!", "createdAt": "2026-12-14T10:05:00Z"},
+                                            "embed": {
+                                                "$type": "app.bsky.embed.recordWithMedia#view",
+                                                "record": {
+                                                    "record": {
+                                                        "uri": "at://did:plc:orig/app.bsky.feed.post/origpost1",
+                                                        "author": {"displayName": "Energy Lab", "handle": "energylab.bsky.social"},
+                                                        "value": {
+                                                            "text": "2026 grid-forming inverter field trials achieved 99.4% stability across 14 substations.",
+                                                            "createdAt": "2026-12-14T09:00:00Z",
+                                                        },
+                                                        "likeCount": 420,
+                                                    }
+                                                },
+                                            },
+                                        },
+                                        "reason": {"$type": "app.bsky.feed.defs#reasonRepost"},
+                                    }
+                                ]
+                            },
+                        )
+                    if "timelines/tag/" in url:
+                        return _FakeResp(
+                            200,
+                            [
+                                {
+                                    "id": "masto-quoter-1",
+                                    "url": "https://mastodon.social/@mquoter/1",
+                                    "in_reply_to_id": None,
+                                    "content": "<p>Solid peer-reviewed replication.</p>",
+                                    "created_at": "2026-12-14T10:10:00Z",
+                                    "account": {"display_name": "Masto Quoter", "acct": "mquoter@mastodon.social"},
+                                    "quote": {
+                                        "quoted_status": {
+                                            "id": "masto-orig-77",
+                                            "url": "https://mastodon.social/@cern/77",
+                                            "content": "<p>CERN open dataset confirms beam luminosity calibration milestone.</p>",
+                                            "created_at": "2026-12-14T08:30:00Z",
+                                            "account": {"display_name": "CERN Lab", "acct": "cern@mastodon.social", "followers_count": 90000},
+                                        }
+                                    },
+                                }
+                            ],
+                        )
+                    if url.endswith("/2/users/me"):
+                        return _FakeResp(200, {"data": {"id": "me1", "name": "Reader", "username": "reader"}})
+                    if "timelines/reverse_chronological" in url or "twitter.com/2/tweets/search/recent" in url:
+                        return _FakeResp(
+                            200,
+                            {
+                                "data": [
+                                    {
+                                        "id": "qt-2",
+                                        "author_id": "u_qt",
+                                        "text": "Important takeaway for Postgres operators https://t.co/qt",
+                                        "referenced_tweets": [{"type": "quoted", "id": "orig-x-55"}],
+                                    }
+                                ],
+                                "includes": {
+                                    "users": [
+                                        {"id": "u_qt", "name": "X Quoter", "username": "xquoter"},
+                                        {"id": "u_orig", "name": "PG Core", "username": "pgcore", "verified": True},
+                                    ],
+                                    "tweets": [
+                                        {
+                                            "id": "orig-x-55",
+                                            "author_id": "u_orig",
+                                            "text": "PostgreSQL 18 async I/O subsystem reduces sequential read stalls by 44% https://t.co/pg",
+                                            "created_at": "2026-12-14T08:00:00Z",
+                                            "entities": {"urls": [{"expanded_url": "https://postgresql.org/docs/18"}]},
+                                        }
+                                    ],
+                                },
+                            },
+                        )
+                    return _FakeResp(404, {})
+
+                with patch.object(httpx.AsyncClient, "get", fake_get):
+                    resp = asyncio.run(
+                        process_feed(
+                            FeedRequest(
+                                include_demo=False,
+                                include_live=True,
+                                platforms=[Platform.BLUESKY, Platform.MASTODON, Platform.X],
+                                target_language="en",
+                                min_fact_score=0,
+                            )
+                        )
+                    )
+
+                by_id = {p.id: p for p in resp.original_posts}
+                self.assertIn("bsky-origpost1", by_id)
+                self.assertNotIn("bsky-quoter1", by_id)
+                self.assertEqual(by_id["bsky-origpost1"].author, "Energy Lab")
+                self.assertEqual([c.id for c in by_id["bsky-origpost1"].comments], ["bsky-quoter1"])
+
+                self.assertIn("masto-masto-orig-77", by_id)
+                self.assertNotIn("masto-masto-quoter-1", by_id)
+                self.assertEqual(by_id["masto-masto-orig-77"].author, "CERN Lab")
+                self.assertEqual([c.id for c in by_id["masto-masto-orig-77"].comments], ["masto-masto-quoter-1"])
+
+                self.assertIn("x-oauth-orig-x-55", by_id)
+                self.assertNotIn("x-oauth-qt-2", by_id)
+                self.assertEqual(by_id["x-oauth-orig-x-55"].author, "PG Core")
+                self.assertEqual([c.id for c in by_id["x-oauth-orig-x-55"].comments], ["x-oauth-qt-2"])
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+                if prev_x is None:
+                    os.environ.pop("X_BEARER_TOKEN", None)
+                else:
+                    os.environ["X_BEARER_TOKEN"] = prev_x
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -412,6 +412,38 @@ def _extract_bsky_media(embed: Dict[str, Any]) -> List[Dict[str, Any]]:
     return media
 
 
+def _bsky_extract_quoted_view(embed: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if not isinstance(embed, dict):
+        return None
+    rec_embed = embed.get("record")
+    if not isinstance(rec_embed, dict):
+        return None
+    q_view = rec_embed.get("record") if isinstance(rec_embed.get("record"), dict) else rec_embed
+    if not isinstance(q_view, dict):
+        return None
+    q_val = q_view.get("value") or q_view.get("record") or {}
+    q_txt = (q_val.get("text") or "").strip() if isinstance(q_val, dict) else ""
+    if not q_txt or not q_view.get("uri"):
+        return None
+    return q_view
+
+
+def _bsky_raw_post_from_quote(q_view: Dict[str, Any]) -> Optional[RawPost]:
+    q_record = q_view.get("value") or q_view.get("record") or {}
+    q_embeds = q_view.get("embeds") or []
+    first_embed = q_embeds[0] if q_embeds and isinstance(q_embeds[0], dict) else {}
+    adapted = {
+        "uri": q_view.get("uri", ""),
+        "author": q_view.get("author") or {},
+        "record": q_record,
+        "embed": first_embed,
+        "likeCount": q_view.get("likeCount", 0),
+        "repostCount": q_view.get("repostCount", 0),
+        "replyCount": q_view.get("replyCount", 0),
+    }
+    return _bsky_raw_post(adapted)
+
+
 def _bsky_raw_post(item: Dict[str, Any], *, reason: Optional[Dict[str, Any]] = None) -> Optional[RawPost]:
     record = item.get("record") or {}
     author = item.get("author") or {}
@@ -567,6 +599,15 @@ async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[
                 is_reply = bool(reply_view.get("parent") or parent_uri)
 
                 if not is_reply:
+                    q_view = _bsky_extract_quoted_view(item.get("embed") or {})
+                    if q_view:
+                        q_uri = str(q_view.get("uri") or "")
+                        orig_post = posts_by_uri.get(q_uri) or _bsky_raw_post_from_quote(q_view)
+                        if orig_post:
+                            if q_uri:
+                                posts_by_uri.setdefault(q_uri, orig_post)
+                            _append_comment_unique(orig_post, _bsky_comment(item))
+                            continue
                     built = _bsky_raw_post(item, reason=reason)
                     if built and item_uri not in posts_by_uri:
                         posts_by_uri[item_uri or built.id] = built
@@ -682,6 +723,21 @@ def _masto_raw_post(item: Dict[str, Any]) -> Optional[RawPost]:
     )
 
 
+def _masto_quoted_status(source_item: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str]:
+    q = source_item.get("quote")
+    if isinstance(q, dict):
+        qs = q.get("quoted_status")
+        if isinstance(qs, dict) and qs.get("content"):
+            return qs, str(qs.get("id") or "").strip()
+        if q.get("content") and q.get("account"):
+            return q, str(q.get("id") or "").strip()
+        qid = str(q.get("quoted_status_id") or "").strip()
+        if qid:
+            return None, qid
+    qid = str(source_item.get("quote_id") or "").strip()
+    return None, qid
+
+
 def _masto_comment(source_item: Dict[str, Any]) -> Optional[PostComment]:
     text, _ = _clean_mastodon_html(source_item.get("content", ""))
     if not text:
@@ -741,6 +797,19 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                 parent_id = str(source_item.get("in_reply_to_id") or "").strip()
 
                 if not parent_id:
+                    q_status, q_id = _masto_quoted_status(source_item)
+                    if q_status:
+                        built_orig = posts_by_id.get(q_id) or _masto_raw_post(q_status)
+                        if built_orig:
+                            if q_id:
+                                posts_by_id.setdefault(q_id, built_orig)
+                            _append_comment_unique(built_orig, _masto_comment(source_item))
+                            continue
+                    if q_id:
+                        q_comment = _masto_comment(source_item)
+                        if q_comment:
+                            pending_replies.append((q_id, q_comment))
+                            continue
                     built = _masto_raw_post(item)
                     if built and sid not in posts_by_id:
                         posts_by_id[sid or built.id] = built
@@ -1086,8 +1155,8 @@ async def fetch_x_posts_with_status(
                     params={
                         "query": f"{query.strip()} -is:retweet",
                         "max_results": max(10, min(limit, 50)),
-                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id",
-                        "expansions": "attachments.media_keys,author_id",
+                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id,referenced_tweets",
+                        "expansions": "attachments.media_keys,author_id,referenced_tweets.id,referenced_tweets.id.author_id",
                         "media.fields": "type,url,preview_image_url,alt_text",
                         "user.fields": "name,username,verified",
                     },
@@ -1108,8 +1177,8 @@ async def fetch_x_posts_with_status(
                     f"https://api.x.com/2/users/{default_user['id']}/timelines/reverse_chronological",
                     params={
                         "max_results": max(5, min(limit, 100)),
-                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id",
-                        "expansions": "attachments.media_keys,author_id",
+                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id,referenced_tweets",
+                        "expansions": "attachments.media_keys,author_id,referenced_tweets.id,referenced_tweets.id.author_id",
                         "media.fields": "type,url,preview_image_url,alt_text",
                         "user.fields": "name,username,verified",
                     },
@@ -1120,9 +1189,10 @@ async def fetch_x_posts_with_status(
                         f"https://api.x.com/2/users/{default_user['id']}/tweets",
                         params={
                             "max_results": max(5, min(limit, 100)),
-                            "tweet.fields": "created_at,text,public_metrics,attachments,entities",
-                            "expansions": "attachments.media_keys",
+                            "tweet.fields": "created_at,text,public_metrics,attachments,entities,referenced_tweets",
+                            "expansions": "attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id",
                             "media.fields": "type,url,preview_image_url,alt_text",
+                            "user.fields": "name,username,verified",
                         },
                         headers=headers,
                     )
@@ -1132,43 +1202,94 @@ async def fetch_x_posts_with_status(
             data = resp.json()
             media_by_key = {m["media_key"]: m for m in data.get("includes", {}).get("media", [])}
             users_by_id = {u["id"]: u for u in data.get("includes", {}).get("users", [])}
+            tweets_by_id = {t["id"]: t for t in data.get("includes", {}).get("tweets", [])}
 
-            results: List[RawPost] = []
-            for row in data.get("data", []) or []:
-                media = []
-                for key in row.get("attachments", {}).get("media_keys", []):
+            def _build_x_raw_post(
+                t_row: Dict[str, Any],
+                *,
+                is_repost: bool = False,
+                reposted_from: Optional[str] = None,
+            ) -> RawPost:
+                t_media = []
+                for key in (t_row.get("attachments") or {}).get("media_keys", []):
                     item = media_by_key.get(key, {})
                     media_url = item.get("url") or item.get("preview_image_url")
                     if media_url:
-                        media.append({"type": item.get("type", "image"), "url": media_url, "thumbnail": item.get("preview_image_url"), "alt": item.get("alt_text") or ""})
+                        t_media.append({"type": item.get("type", "image"), "url": media_url, "thumbnail": item.get("preview_image_url"), "alt": item.get("alt_text") or ""})
 
-                expanded_urls = [
+                t_urls = [
                     u.get("expanded_url")
-                    for u in (row.get("entities") or {}).get("urls", [])
+                    for u in (t_row.get("entities") or {}).get("urls", [])
                     if u.get("expanded_url") and "twitter.com" not in u.get("expanded_url") and "x.com" not in u.get("expanded_url")
                 ]
-                metrics = row.get("public_metrics", {})
-                author_obj = users_by_id.get(row.get("author_id"), default_user)
-                username = author_obj.get("username", "x")
-                results.append(
-                    RawPost(
-                        id=f"x-oauth-{row['id']}",
-                        platform=Platform.X,
-                        author=author_obj.get("name") or username,
-                        author_handle=f"@{username}",
-                        author_verified=bool(author_obj.get("verified", False)),
-                        url=f"https://x.com/{username}/status/{row['id']}",
-                        created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
-                        text=row.get("text", ""),
-                        external_urls=expanded_urls,
-                        media_type=media[0]["type"] if len(media) == 1 else ("mixed" if media else "text"),
-                        metadata={"media": media} if media else {},
-                        likes=int(metrics.get("like_count", 0)),
-                        reposts=int(metrics.get("retweet_count", 0)),
-                        replies=int(metrics.get("reply_count", 0)),
-                        views=int(metrics.get("impression_count", 0) or 0),
-                    )
+                t_metrics = t_row.get("public_metrics", {})
+                t_author = users_by_id.get(t_row.get("author_id"), default_user)
+                t_user = t_author.get("username", "x")
+                return RawPost(
+                    id=f"x-oauth-{t_row['id']}",
+                    platform=Platform.X,
+                    author=t_author.get("name") or t_user,
+                    author_handle=f"@{t_user}",
+                    author_verified=bool(t_author.get("verified", False)),
+                    url=f"https://x.com/{t_user}/status/{t_row['id']}",
+                    created_at=t_row.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                    text=t_row.get("text", ""),
+                    is_repost=is_repost,
+                    reposted_from=reposted_from,
+                    external_urls=t_urls,
+                    media_type=t_media[0]["type"] if len(t_media) == 1 else ("mixed" if t_media else "text"),
+                    metadata={"media": t_media} if t_media else {},
+                    likes=int(t_metrics.get("like_count", 0)),
+                    reposts=int(t_metrics.get("retweet_count", 0)),
+                    replies=int(t_metrics.get("reply_count", 0)),
+                    views=int(t_metrics.get("impression_count", 0) or 0),
                 )
+
+            posts_by_id: Dict[str, RawPost] = {}
+            for row in data.get("data", []) or []:
+                refs = row.get("referenced_tweets") or []
+                rt_ref = next((r for r in refs if r.get("type") == "retweeted"), None)
+                quote_or_reply_ref = next((r for r in refs if r.get("type") in {"quoted", "replied_to"}), None)
+                row_author = users_by_id.get(row.get("author_id"), default_user)
+                row_username = row_author.get("username", "x")
+
+                if rt_ref and rt_ref.get("id") in tweets_by_id:
+                    orig_row = tweets_by_id[rt_ref["id"]]
+                    oid = str(orig_row["id"])
+                    if oid not in posts_by_id:
+                        posts_by_id[oid] = _build_x_raw_post(orig_row, is_repost=True, reposted_from=f"@{row_username}")
+                    continue
+
+                if quote_or_reply_ref and quote_or_reply_ref.get("id") in tweets_by_id:
+                    orig_row = tweets_by_id[quote_or_reply_ref["id"]]
+                    oid = str(orig_row["id"])
+                    orig_post = posts_by_id.get(oid) or _build_x_raw_post(orig_row)
+                    posts_by_id.setdefault(oid, orig_post)
+                    c_text = re.sub(r"\s*https://t\.co/\w+$", "", row.get("text", "")).strip()
+                    if c_text:
+                        _append_comment_unique(
+                            orig_post,
+                            PostComment(
+                                id=f"x-oauth-{row['id']}",
+                                author=row_author.get("name") or row_username,
+                                author_handle=f"@{row_username}",
+                                text=c_text,
+                                url=f"https://x.com/{row_username}/status/{row['id']}",
+                                created_at=row.get("created_at") or datetime.now(timezone.utc).isoformat(),
+                                likes=int((row.get("public_metrics") or {}).get("like_count", 0)),
+                            ),
+                        )
+                    continue
+
+                if quote_or_reply_ref and quote_or_reply_ref.get("type") == "replied_to":
+                    # Drop unresolved orphan replies whose parent tweet wasn't returned
+                    continue
+
+                rid = str(row["id"])
+                if rid not in posts_by_id:
+                    posts_by_id[rid] = _build_x_raw_post(row)
+
+            results = list(posts_by_id.values())
             return results, {"status": "ok", "count": len(results)}
     except Exception as exc:
         return [], {"status": "error", "detail": str(exc), "count": 0}
