@@ -539,7 +539,14 @@ function getVisibleSortedPosts(posts) {
   const q = String(state.searchQuery || '').toLowerCase();
   return (posts || [])
     .filter((p) => !state.hiddenIds.has(p.id))
-    .filter((p) => !q || `${p.original_text} ${p.translated_text} ${p.author} ${p.canonical_text}`.toLowerCase().includes(q))
+    .filter((p) => {
+      if (!q) return true;
+      const commentBlob = (p.comments || [])
+        .map((c) => `${c.author || ''} ${c.author_handle || ''} ${c.text || ''} ${c.translated_text || ''}`)
+        .join(' ');
+      const haystack = `${p.original_text || ''} ${p.translated_text || ''} ${p.author || ''} ${p.author_handle || ''} ${p.canonical_text || ''} ${p.quoted_text || ''} ${commentBlob}`;
+      return haystack.toLowerCase().includes(q);
+    })
     .sort((a, b) => {
       if (a.platform === 'manual' && b.platform !== 'manual') return -1;
       if (b.platform === 'manual' && a.platform !== 'manual') return 1;
@@ -791,29 +798,89 @@ function renderTrending(topics) {
 
 function deriveTrendingFromPosts(posts) {
   const stop = new Set([
-    'about', 'after', 'again', 'against', 'available', 'because', 'before', 'being',
-    'between', 'confirms', 'could', 'during', 'first', 'found', 'from', 'https',
-    'independent', 'million', 'newly', 'official', 'published', 'report', 'research',
-    'share', 'showing', 'their', 'there', 'these', 'through', 'using', 'where',
-    'which', 'while', 'without', 'would',
+    'about', 'above', 'actually', 'after', 'again', 'against', 'almost', 'already', 'also', 'although',
+    'always', 'among', 'another', 'anyone', 'anything', 'around', 'article', 'available', 'awesome',
+    'based', 'because', 'before', 'being', 'better', 'between', 'billion', 'breaking', 'building',
+    'business', 'called', 'cannot', 'certain', 'change', 'changes', 'checking', 'comment', 'comments',
+    'community', 'company', 'confirm', 'confirmed', 'confirms', 'content', 'could', 'country',
+    'created', 'current', 'daily', 'details', 'different', 'doing', 'during', 'early', 'enough',
+    'especially', 'every', 'everyone', 'everything', 'example', 'family', 'feeling', 'finally',
+    'first', 'follow', 'following', 'found', 'friends', 'future', 'general', 'getting', 'given',
+    'global', 'going', 'government', 'great', 'group', 'happened', 'happening', 'having', 'health',
+    'hello', 'helpful', 'helping', 'history', 'hours', 'house', 'however', 'https', 'human', 'image',
+    'important', 'including', 'increase', 'independent', 'information', 'instead', 'interesting',
+    'issue', 'issues', 'journal', 'keeping', 'knowing', 'large', 'later', 'latest', 'launch',
+    'launched', 'levels', 'likely', 'literally', 'little', 'local', 'longer', 'looking', 'looks',
+    'major', 'making', 'makes', 'market', 'maybe', 'meaning', 'means', 'media', 'member', 'members',
+    'message', 'might', 'million', 'minutes', 'modern', 'moment', 'money', 'month', 'months',
+    'morning', 'mostly', 'multiple', 'national', 'natural', 'nearly', 'needed', 'needs', 'network',
+    'never', 'newly', 'night', 'nothing', 'number', 'numbers', 'official', 'online', 'opened',
+    'opening', 'opinion', 'order', 'original', 'other', 'others', 'outside', 'overall', 'people',
+    'percent', 'perhaps', 'person', 'personal', 'phone', 'photo', 'photos', 'place', 'places',
+    'planned', 'plans', 'platform', 'platforms', 'please', 'point', 'points', 'popular', 'possible',
+    'posted', 'posting', 'posts', 'power', 'present', 'pretty', 'previous', 'price', 'private',
+    'probably', 'problem', 'problems', 'process', 'product', 'products', 'program', 'project',
+    'projects', 'provide', 'provides', 'public', 'publish', 'published', 'question', 'questions',
+    'quick', 'quickly', 'quite', 'rather', 'reading', 'ready', 'really', 'reason', 'reasons',
+    'recent', 'recently', 'record', 'related', 'release', 'released', 'remember', 'replies', 'reply',
+    'report', 'reported', 'reports', 'research', 'result', 'results', 'return', 'review', 'right',
+    'running', 'saying', 'school', 'science', 'search', 'second', 'seconds', 'section', 'security',
+    'seeing', 'seems', 'sense', 'series', 'serious', 'service', 'services', 'session', 'setting',
+    'settings', 'several', 'share', 'shared', 'sharing', 'short', 'should', 'showing', 'shows',
+    'simple', 'simply', 'since', 'single', 'situation', 'slightly', 'small', 'smart', 'social',
+    'someone', 'something', 'sometimes', 'source', 'sources', 'special', 'specific', 'standard',
+    'started', 'starting', 'starts', 'state', 'statement', 'states', 'status', 'still', 'stories',
+    'story', 'strong', 'studies', 'study', 'stuff', 'subject', 'support', 'supports', 'system',
+    'systems', 'talking', 'teams', 'technology', 'telling', 'terms', 'thank', 'thanks', 'their',
+    'there', 'these', 'thing', 'things', 'think', 'thinking', 'thinks', 'third', 'those', 'though',
+    'thought', 'thoughts', 'thread', 'threads', 'three', 'through', 'times', 'title', 'today',
+    'together', 'tomorrow', 'topic', 'topics', 'total', 'totally', 'toward', 'towards', 'tracking',
+    'trend', 'trends', 'trying', 'turned', 'turns', 'under', 'understand', 'unless', 'until',
+    'update', 'updated', 'updates', 'users', 'using', 'usually', 'value', 'values', 'various',
+    'version', 'versions', 'video', 'videos', 'views', 'visit', 'waiting', 'wanted', 'wants',
+    'watch', 'watching', 'water', 'weekly', 'weird', 'welcome', 'where', 'whether', 'which',
+    'while', 'whole', 'whose', 'within', 'without', 'women', 'wonder', 'words', 'worked',
+    'working', 'works', 'world', 'would', 'writing', 'written', 'wrong', 'wrote', 'years',
+    'yesterday', 'young',
   ]);
+  const weights = new Map();
   const counts = new Map();
-  const scores = new Map();
+  const labels = new Map();
+
+  const add = (raw, weight, seenInPost) => {
+    const clean = String(raw || '').replace(/^[("']|[.,:;!?()[\]{}"']+$/g, '').trim();
+    if (clean.length < 3) return;
+    const k = clean.toLowerCase();
+    if (stop.has(k) || k.startsWith('http') || seenInPost.has(k)) return;
+    seenInPost.add(k);
+    counts.set(k, (counts.get(k) || 0) + 1);
+    weights.set(k, (weights.get(k) || 0) + weight);
+    const prev = labels.get(k);
+    if (!prev || (clean !== k && prev === k)) labels.set(k, clean);
+  };
+
   for (const post of posts || []) {
-    const words = new Set((String(post.translated_text || post.canonical_text || '').match(/\b[A-Za-z][A-Za-z0-9-]{4,}\b/g) || []));
-    for (const w of words) {
-      const lw = w.toLowerCase();
-      if (stop.has(lw) || lw.startsWith('http')) continue;
-      const key = w === lw ? w[0].toUpperCase() + w.slice(1) : w;
-      counts.set(key, (counts.get(key) || 0) + 1);
-      if (!scores.has(key)) scores.set(key, []);
-      scores.get(key).push(Number(post.fact_score || 50));
+    const seen = new Set();
+    const commentText = (post.comments || []).map((c) => c.translated_text || c.text || '').join(' ');
+    const text = `${String(post.translated_text || post.canonical_text || '')} ${commentText}`;
+    if (post.author_handle && post.author_handle.startsWith('@') && post.author_handle.length >= 4) {
+      add(post.author_handle, 1.35, seen);
+    }
+    for (const m of text.match(/(?<![A-Za-z0-9._-])@[A-Za-z][A-Za-z0-9_.-]{2,38}/g) || []) add(m, 2.0, seen);
+    for (const p of text.match(/\b[A-Z][A-Za-z0-9-]{2,}(?:\s+(?:[A-Z][A-Za-z0-9-]{2,}|[0-9]{2,4})){1,2}\b/g) || []) {
+      if (!p.split(/\s+/).some((w) => stop.has(w.toLowerCase()))) add(p, 2.5, seen);
+    }
+    for (const s of text.match(/\b(?:[A-Z]{2,}[A-Za-z0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9-]*|[A-Z][a-zA-Z]*[0-9]+[A-Za-z0-9-]*)\b/g) || []) {
+      add(s, 2.4, seen);
+    }
+    for (const u of text.match(/\b[a-z][a-z0-9-]{6,}\b/g) || []) {
+      add(u[0].toUpperCase() + u.slice(1), u.includes('-') || u.length >= 10 ? 1.65 : 1.35, seen);
     }
   }
   return Array.from(counts.entries())
-    .sort((a, b) => b[1] - a[1])
+    .sort((a, b) => (weights.get(b[0]) || 0) - (weights.get(a[0]) || 0))
     .slice(0, 12)
-    .map(([topic, post_count]) => ({ topic, post_count }));
+    .map(([k, post_count]) => ({ topic: labels.get(k) || k, post_count }));
 }
 
 function applyBackgroundUpdate(data) {

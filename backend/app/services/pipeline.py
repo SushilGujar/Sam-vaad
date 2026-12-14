@@ -84,6 +84,211 @@ def normalize_media(post: RawPost) -> tuple[str, List[Dict[str, object]]]:
     return media_type, media
 
 
+COMMON_TOPIC_STOP = {
+    # Pronouns, conjunctions, prepositions, auxiliaries, common adverbs
+    "about", "above", "across", "actually", "after", "again", "against", "almost", "alone",
+    "along", "already", "also", "although", "always", "among", "another", "anyone", "anything",
+    "anyway", "anywhere", "around", "asked", "away", "back", "badly", "basically", "because",
+    "become", "becomes", "before", "being", "believe", "below", "besides", "between", "beyond",
+    "both", "brief", "bringing", "brings", "called", "calls", "came", "cannot", "certain",
+    "certainly", "clear", "clearly", "coming", "completely", "could", "couldn", "currently",
+    "definitely", "despite", "different", "doing", "done", "down", "during", "each", "early",
+    "earlier", "easily", "either", "else", "elsewhere", "enough", "entire", "especially", "even",
+    "ever", "every", "everybody", "everyone", "everything", "everywhere", "exact", "exactly",
+    "example", "except", "expect", "fairly", "far", "feeling", "feels", "finally", "find",
+    "finds", "first", "found", "from", "full", "fully", "further", "generally", "getting",
+    "given", "gives", "going", "gonna", "gotten", "great", "greatly", "happened", "happening",
+    "happens", "hardly", "having", "helps", "here", "herself", "himself", "honest", "honestly",
+    "however", "indeed", "instead", "interesting", "into", "itself", "just", "keeps", "keeping",
+    "kinda", "knowing", "known", "knows", "large", "largely", "last", "later", "latest",
+    "least", "less", "likely", "literally", "little", "local", "long", "longer", "looking",
+    "looks", "mainly", "making", "makes", "many", "maybe", "means", "meant", "meanwhile",
+    "merely", "might", "more", "moreover", "most", "mostly", "much", "must", "myself",
+    "namely", "near", "nearly", "need", "needed", "needs", "neither", "never", "newly",
+    "next", "none", "nothing", "noticed", "often", "once", "only", "onto", "other",
+    "others", "otherwise", "ourselves", "outside", "over", "overall", "particular", "perhaps",
+    "pretty", "previous", "previously", "probably", "putting", "quite", "rather", "really",
+    "recent", "recently", "regarding", "regardless", "right", "roughly", "said", "same",
+    "saying", "says", "second", "seeing", "seem", "seemed", "seems", "seen", "serious",
+    "seriously", "several", "shall", "should", "shouldn", "showed", "showing", "shows",
+    "simply", "since", "slightly", "small", "some", "somebody", "somehow", "someone",
+    "something", "sometimes", "somewhat", "somewhere", "soon", "sort", "start", "started",
+    "starting", "starts", "still", "stop", "stopped", "stops", "strongly", "such", "suddenly",
+    "supposed", "sure", "surely", "taken", "takes", "taking", "telling", "tells", "than",
+    "thank", "thanks", "that", "their", "theirs", "them", "themselves", "then", "there",
+    "therefore", "these", "they", "thing", "things", "think", "thinking", "thinks", "third",
+    "this", "those", "though", "thought", "thoughts", "three", "through", "throughout",
+    "thus", "today", "together", "told", "tomorrow", "totally", "toward", "towards", "tried",
+    "tries", "true", "truly", "trying", "turned", "turns", "twice", "under", "understand",
+    "unless", "unlike", "until", "upon", "used", "useful", "using", "usual", "usually",
+    "various", "very", "want", "wanted", "wants", "wasn", "watch", "watching", "ways",
+    "weekly", "welcome", "well", "went", "were", "weren", "what", "whatever", "when",
+    "whenever", "where", "whereas", "wherever", "whether", "which", "while", "whilst",
+    "whole", "whom", "whose", "will", "with", "within", "without", "wonder", "wondering",
+    "would", "wouldn", "writing", "written", "wrong", "wrote", "yearly", "yesterday",
+    "your", "yours", "yourself", "yourselves",
+    # Common everyday / generic social feed words
+    "access", "account", "actually", "almost", "amazing", "announced", "answer", "anybody",
+    "article", "articles", "available", "awesome", "based", "better", "billion", "break",
+    "breaking", "build", "building", "built", "business", "change", "changed", "changes",
+    "check", "checking", "comment", "comments", "community", "company", "companies",
+    "confirm", "confirmed", "confirms", "content", "country", "couple", "crazy", "create",
+    "created", "creating", "current", "daily", "data", "days", "details", "direct",
+    "early", "everyone", "family", "favorite", "featured", "federal", "feel", "focus",
+    "follow", "followed", "following", "friends", "future", "general", "global", "good",
+    "government", "group", "groups", "guess", "happy", "hard", "health", "hello", "help",
+    "helping", "high", "higher", "history", "home", "hours", "house", "https", "human",
+    "humans", "image", "images", "important", "include", "includes", "including", "increase",
+    "increased", "independent", "info", "information", "inside", "instead", "international",
+    "issue", "issues", "items", "journal", "launch", "launched", "level", "levels", "life",
+    "line", "lines", "link", "links", "list", "live", "loads", "longer", "looks", "major",
+    "market", "matter", "maybe", "media", "member", "members", "message", "million",
+    "minutes", "modern", "moment", "money", "month", "months", "morning", "multiple",
+    "music", "national", "natural", "needed", "needs", "network", "networks", "news",
+    "night", "notes", "number", "numbers", "offer", "offers", "official", "officially",
+    "online", "open", "opened", "opening", "opinion", "order", "original", "page", "pages",
+    "part", "parts", "people", "percent", "period", "person", "personal", "phone", "photo",
+    "photos", "place", "places", "plan", "planned", "plans", "platform", "platforms",
+    "please", "point", "points", "popular", "position", "possible", "post", "posted",
+    "posting", "posts", "power", "present", "pressure", "price", "prices", "private",
+    "problem", "problems", "process", "product", "products", "program", "project", "projects",
+    "provide", "provides", "public", "publish", "published", "question", "questions",
+    "quick", "quickly", "quiet", "reach", "read", "reading", "ready", "real", "reason",
+    "reasons", "recent", "record", "related", "release", "released", "releases", "remain",
+    "remains", "remember", "reply", "replies", "report", "reported", "reporting", "reports",
+    "research", "result", "results", "return", "review", "reviews", "running", "same",
+    "sample", "save", "school", "science", "search", "second", "seconds", "section",
+    "security", "sense", "series", "serious", "service", "services", "session", "setting",
+    "settings", "share", "shared", "sharing", "short", "shown", "shows", "simple", "single",
+    "site", "sites", "situation", "small", "smart", "social", "someone", "source",
+    "sources", "special", "specific", "standard", "state", "statement", "states", "status",
+    "stay", "step", "steps", "store", "stories", "story", "strong", "stuff", "study",
+    "studies", "subject", "support", "supporting", "supports", "system", "systems", "table",
+    "talk", "talking", "team", "teams", "tech", "technology", "terms", "thank", "thanks",
+    "thread", "threads", "time", "times", "title", "today", "topic", "topics", "total",
+    "track", "tracking", "trade", "trend", "trends", "update", "updated", "updates",
+    "user", "users", "value", "values", "version", "versions", "video", "videos", "view",
+    "views", "visit", "wait", "waiting", "water", "week", "weeks", "weird", "white",
+    "whole", "women", "word", "words", "work", "worked", "working", "works", "world",
+    "wrong", "year", "years", "young",
+}
+
+GENERIC_HANDLE_STOP = {"@user", "@member", "@redditor", "@connected", "@threads_user", "@x", "@mastodon"}
+
+
+def _extract_trending_topics(original_posts: List[ProcessedPost], max_topics: int = 12) -> List[TrendingTopic]:
+    """
+    Extract high-signal trending items emphasizing:
+    - @handles (authors & in-text mentions)
+    - Special names (acronyms, CamelCase, proper-noun phrases, hashtags)
+    - Uncommon domain vocabulary (filtering out day-to-day/trivial words)
+    """
+    post_sets: Dict[str, set[str]] = {}
+    topic_weights: Dict[str, float] = {}
+    topic_scores: Dict[str, List[int]] = {}
+    canonical_label: Dict[str, str] = {}
+
+    def _add_candidate(raw_label: str, post_id: str, fact_score: int, weight: float) -> None:
+        label = raw_label.strip(".,:;!?()[]{}\"'")
+        if len(label) < 3:
+            return
+        key = label.lower()
+        if key in COMMON_TOPIC_STOP or key.startswith("http"):
+            return
+        seen_posts = post_sets.setdefault(key, set())
+        if post_id not in seen_posts:
+            seen_posts.add(post_id)
+            topic_scores.setdefault(key, []).append(fact_score)
+            topic_weights[key] = topic_weights.get(key, 0.0) + weight
+        else:
+            topic_weights[key] = max(topic_weights.get(key, 0.0), topic_weights.get(key, 0.0))
+        prev = canonical_label.get(key)
+        if not prev or (label != key and prev == key):
+            canonical_label[key] = label
+
+    for op in original_posts:
+        text = op.translated_text or op.canonical_text or op.original_text or ""
+        if op.comments:
+            text = f"{text}\n" + "\n".join((c.translated_text or c.text) for c in op.comments)
+
+        # 1. Handles (author handle + @mentions inside text)
+        ah = (op.author_handle or "").strip()
+        if ah and ah.startswith("@") and ah.lower() not in GENERIC_HANDLE_STOP and len(ah) >= 4:
+            # Show concise @handle for Bluesky/Mastodon while staying searchable against author_handle
+            _add_candidate(ah, op.id, op.fact_score, 1.55 if len(op.external_urls) > 0 or op.fact_score >= 60 else 1.2)
+        for m in re.findall(r"(?<![A-Za-z0-9._-])@[A-Za-z][A-Za-z0-9_.-]{2,38}", text):
+            if m.lower() not in GENERIC_HANDLE_STOP:
+                _add_candidate(m, op.id, op.fact_score, 2.0)
+
+        # 2. Hashtags (#Topic)
+        for tag in re.findall(r"(?<![A-Za-z0-9_])#[A-Za-z][A-Za-z0-9_-]{2,28}", text):
+            raw_tag = tag[1:]
+            if raw_tag.lower() not in COMMON_TOPIC_STOP:
+                _add_candidate(tag, op.id, op.fact_score, 1.85)
+
+        # 3. Special multi-word Proper Names (e.g. "European Climate", "Arctic Station", "PostgreSQL 18")
+        for phrase in re.findall(r"\b[A-Z][A-Za-z0-9-]{2,}(?:\s+(?:[A-Z][A-Za-z0-9-]{2,}|[0-9]{2,4})){1,2}\b", text):
+            parts = phrase.split()
+            if any(p.lower() in COMMON_TOPIC_STOP for p in parts):
+                continue
+            _add_candidate(phrase, op.id, op.fact_score, 2.5)
+
+        # 4. Acronyms, CamelCase, alphanumeric names, & mid-sentence Proper Nouns
+        for sp in re.findall(r"\b(?:[A-Z]{2,}[A-Za-z0-9-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9-]*|[A-Z][a-zA-Z]*[0-9]+[A-Za-z0-9-]*)\b", text):
+            if sp.lower() not in COMMON_TOPIC_STOP and len(sp) >= 2:
+                _add_candidate(sp, op.id, op.fact_score, 2.4)
+
+        for match in re.finditer(r"\b([A-Z][a-z]{3,})\b", text):
+            word = match.group(1)
+            lw = word.lower()
+            if lw in COMMON_TOPIC_STOP:
+                continue
+            start_idx = match.start(1)
+            preceding = text[:start_idx]
+            is_sentence_start = start_idx == 0 or bool(re.search(r"[.!?\n]\s*$", preceding))
+            if not is_sentence_start:
+                _add_candidate(word, op.id, op.fact_score, 2.1)
+
+        # 5. Uncommon / technical domain words (>= 7 chars, not in everyday stop list)
+        for uw in re.findall(r"\b[a-z][a-z0-9-]{6,}\b", text):
+            if uw in COMMON_TOPIC_STOP or uw.startswith("http"):
+                continue
+            if uw.endswith(("ingly", "edly", "fulness")):
+                continue
+            weight = 1.65 if ("-" in uw or len(uw) >= 10) else 1.35
+            _add_candidate(uw.capitalize(), op.id, op.fact_score, weight)
+
+    ranked_keys = sorted(
+        post_sets.keys(),
+        key=lambda k: (topic_weights[k], len(post_sets[k]), sum(topic_scores[k]) / len(topic_scores[k])),
+        reverse=True,
+    )
+
+    selected: List[TrendingTopic] = []
+    handle_count = 0
+    for k in ranked_keys:
+        label = canonical_label[k]
+        is_handle = label.startswith("@")
+        if is_handle:
+            if handle_count >= 3:
+                continue
+            handle_count += 1
+        # Avoid emitting a standalone unigram if a multi-word proper phrase containing it was already chosen
+        if not is_handle and " " not in label:
+            if any(" " in s.topic and k in {part.lower() for part in s.topic.split()} for s in selected):
+                continue
+        selected.append(
+            TrendingTopic(
+                topic=label,
+                post_count=len(post_sets[k]),
+                avg_fact_score=round(sum(topic_scores[k]) / len(topic_scores[k])),
+            )
+        )
+        if len(selected) >= max_topics:
+            break
+    return selected
+
+
 async def process_feed(req: FeedRequest) -> FeedResponse:
     """
     Full VerityFeed pipeline:
@@ -154,7 +359,10 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             filtered_query = [
                 p
                 for p in ingested
-                if any(term in p.text.lower() or term in p.author.lower() for term in q_terms)
+                if any(
+                    term in p.text.lower() or term in p.author.lower() or term in p.author_handle.lower()
+                    for term in q_terms
+                )
             ]
             # Keep query matches if any found; otherwise keep all if live search already matched upstream
             if filtered_query:
@@ -397,33 +605,9 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
 
     original_posts.sort(key=_post_sort_key, reverse=True)
 
-    # Anti-bot trending topics extracted solely from deduplicated, non-noise originals
-    topic_stop = {
-        "about", "after", "again", "against", "available", "because", "before", "being",
-        "between", "confirms", "could", "during", "first", "found", "from", "https",
-        "independent", "million", "newly", "official", "published", "report", "research",
-        "share", "showing", "their", "there", "these", "through", "using", "where",
-        "which", "while", "without", "would",
-    }
-    topic_counts: Counter = Counter()
-    topic_scores: Dict[str, List[int]] = {}
-    for op in original_posts:
-        words = set(re.findall(r"\b[A-Za-z][A-Za-z0-9-]{4,}\b", op.translated_text or op.canonical_text))
-        for w in words:
-            lw = w.lower()
-            if lw in topic_stop or lw.startswith("http"):
-                continue
-            topic_counts[w.capitalize() if w.islower() else w] += 1
-            topic_scores.setdefault(w.capitalize() if w.islower() else w, []).append(op.fact_score)
-
-    trending_topics = [
-        TrendingTopic(
-            topic=topic,
-            post_count=cnt,
-            avg_fact_score=round(sum(topic_scores[topic]) / len(topic_scores[topic])),
-        )
-        for topic, cnt in topic_counts.most_common(12)
-    ]
+    # Anti-bot trending topics extracted solely from deduplicated, non-noise originals:
+    # prioritize special names, @handles, and uncommon domain words over day-to-day words.
+    trending_topics = _extract_trending_topics(original_posts)
 
     avg_fact = (
         round(sum(p.fact_score for p in original_posts) / len(original_posts), 1)

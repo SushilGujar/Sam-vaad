@@ -308,6 +308,51 @@ class TestVerityFeedPipeline(unittest.TestCase):
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev
 
+    def test_trending_heatmap_prefers_special_names_uncommon_words_and_handles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "heatmap_samvad.db")
+            try:
+                posts = [
+                    RawPost(
+                        id="hm-1",
+                        platform=Platform.MASTODON,
+                        author="CERN Lab",
+                        author_handle="@cern_official",
+                        text="People today really should stop thinking about trivial things while CERN measured higher proton luminosity.",
+                    ),
+                    RawPost(
+                        id="hm-2",
+                        platform=Platform.BLUESKY,
+                        author="PG Core",
+                        author_handle="@pg_core.bsky.social",
+                        text="Everyone this morning watching videos actually noticed PostgreSQL 18 vacuuming photovoltaic telemetry faster with @cern_official.",
+                    ),
+                ]
+                res = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            target_language="en",
+                            include_demo=False,
+                            include_live=False,
+                            custom_posts=posts,
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                topics = [t.topic for t in res.trending_topics]
+                lowered = {t.lower() for t in topics}
+                for trivial in ("people", "today", "really", "should", "thinking", "things", "everyone", "morning", "watching", "videos", "actually"):
+                    self.assertNotIn(trivial, lowered)
+                self.assertTrue(any("@cern_official" in t for t in topics))
+                self.assertTrue(any("CERN" in t or "PostgreSQL" in t for t in topics))
+                self.assertTrue(any(w in lowered for w in ("luminosity", "photovoltaic")))
+            finally:
+                if prev is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev
+
 
 if __name__ == "__main__":
     unittest.main()
