@@ -16,6 +16,8 @@
   "nav.live": "Live",
   "nav.clearFilter": "✕ Clear",
   "nav.refreshAria": "Refresh feed",
+  "nav.fullscreenEnterAria": "Full screen content mode (f)",
+  "nav.fullscreenExitAria": "Exit full screen mode (Esc or f)",
   "nav.newPosts": "↑ {count} new {unit}",
   "nav.postSingular": "post",
   "nav.postPlural": "posts",

@@ -16,6 +16,8 @@
   "nav.live": "En vivo",
   "nav.clearFilter": "✕ Limpiar",
   "nav.refreshAria": "Actualizar feed",
+  "nav.fullscreenEnterAria": "Modo pantalla completa (f)",
+  "nav.fullscreenExitAria": "Salir de pantalla completa (Esc o f)",
   "nav.newPosts": "↑ {count} nuevas publicaciones",
   "trends.title": "Tendencias",
   "trends.filterAria": "Filtrar por {topic}",

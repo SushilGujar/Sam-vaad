@@ -1,4 +1,4 @@
-import { getLocale, initLocale, setLocale, t } from './i18n.js?v=25';
+import { getLocale, initLocale, setLocale, t } from './i18n.js?v=26';
 
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
@@ -1938,6 +1938,64 @@ function setupSubtleFeedNav() {
   const dockPrev = document.getElementById('dock-prev-btn');
   const dockNext = document.getElementById('dock-next-btn');
   const dockTop = document.getElementById('dock-top-btn');
+  const feedFsBtn = document.getElementById('feed-fullscreen-btn');
+  const dockFsBtn = document.getElementById('dock-fullscreen-btn');
+
+  const syncFocusModeUI = (active) => {
+    const on = Boolean(active);
+    if (on) {
+      document.documentElement.dataset.focusMode = 'true';
+    } else {
+      delete document.documentElement.dataset.focusMode;
+    }
+    const label = on ? t('nav.fullscreenExitAria') : t('nav.fullscreenEnterAria');
+    for (const btn of [feedFsBtn, dockFsBtn]) {
+      if (!btn) continue;
+      btn.setAttribute('aria-pressed', String(on));
+      btn.setAttribute('aria-label', label);
+      btn.setAttribute('title', label);
+      btn.classList.toggle('is-active', on);
+    }
+  };
+
+  let requestedNativeFullscreen = false;
+
+  const setFocusMode = async (nextActive) => {
+    const on = Boolean(nextActive);
+    syncFocusModeUI(on);
+    try {
+      if (on) {
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          requestedNativeFullscreen = true;
+          await document.documentElement.requestFullscreen();
+        }
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        requestedNativeFullscreen = false;
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Browser/device blocked native Fullscreen API (e.g. iOS Safari); viewport zoom mode remains active
+      requestedNativeFullscreen = false;
+    }
+  };
+
+  const toggleFocusMode = () => {
+    const isCurrentlyOn = document.documentElement.dataset.focusMode === 'true';
+    setFocusMode(!isCurrentlyOn);
+  };
+
+  window._toggleFocusMode = toggleFocusMode;
+  window._exitFocusMode = () => setFocusMode(false);
+
+  feedFsBtn?.addEventListener('click', toggleFocusMode);
+  dockFsBtn?.addEventListener('click', toggleFocusMode);
+
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && requestedNativeFullscreen) {
+      requestedNativeFullscreen = false;
+      syncFocusModeUI(false);
+    }
+  });
 
   refreshBtn?.addEventListener('click', () => loadFeed());
   newPostsPill?.addEventListener('click', () => flushPendingPosts(true));
@@ -1978,12 +2036,21 @@ function setupKeyboardShortcuts() {
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.querySelector('dialog[open]')) return;
     if (e.key === '/') {
       e.preventDefault();
+      if (document.documentElement.dataset.focusMode === 'true') {
+        window._exitFocusMode?.();
+      }
       document.getElementById('feed-search-input')?.focus();
     } else if (e.key === 'n') {
       e.preventDefault();
       document.getElementById('open-compose-btn')?.click();
     } else if (e.key === 'j' || e.key === 'k') {
       stepFocusedPost(e.key === 'j' ? 1 : -1);
+    } else if (e.key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      window._toggleFocusMode?.();
+    } else if (e.key === 'Escape' && !activeActionsCard && document.documentElement.dataset.focusMode === 'true') {
+      e.preventDefault();
+      window._exitFocusMode?.();
     }
   });
 }

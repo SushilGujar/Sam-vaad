@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Samvad — Original Signal Social Feed</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=41">
-  <script type="module" src="/assets/app-native.js?v=41"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=42">
+  <script type="module" src="/assets/app-native.js?v=42"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -67,6 +67,11 @@
             <button type="button" id="feed-live-toggle" class="subtle-nav-btn is-live" aria-pressed="true" title="Toggle continual live feed stream"><span class="live-dot" aria-hidden="true"></span><span data-i18n="nav.live">Live</span></button>
             <button type="button" id="feed-clear-filter-btn" class="subtle-nav-btn" hidden aria-label="Clear active topic filter" data-i18n="nav.clearFilter">✕ Clear</button>
             <button type="button" id="feed-refresh-btn" class="subtle-nav-btn" aria-label="Refresh feed" title="Refresh feed" data-i18n-aria-label="nav.refreshAria" data-i18n-title="nav.refreshAria">↻</button>
+            <button type="button" id="feed-fullscreen-btn" class="subtle-nav-btn subtle-nav-btn--icon" aria-pressed="false" aria-label="Full screen content mode (f)" title="Full screen content mode (f)" data-i18n-aria-label="nav.fullscreenEnterAria" data-i18n-title="nav.fullscreenEnterAria">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>
+              </svg>
+            </button>
           </div>
         </nav>
 
@@ -85,13 +90,21 @@
   </main>
 
   <footer class="site-footer">
-    <p>Samvad · Original signal only · Anti-bot trending · Built-in fact score &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> navigate</p>
+    <p>Samvad · Original signal only · Anti-bot trending · Built-in fact score &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> navigate · <code>f</code> full screen</p>
   </footer>
 
   <nav class="feed-nav-dock" aria-label="Quick post navigation">
     <button type="button" id="dock-prev-btn" class="dock-btn" aria-label="Previous post (k)" title="Previous post (k)">‹</button>
     <button type="button" id="dock-next-btn" class="dock-btn" aria-label="Next post (j)" title="Next post (j)">›</button>
     <button type="button" id="dock-top-btn" class="dock-btn" aria-label="Back to top" title="Back to top" hidden>↑</button>
+    <button type="button" id="dock-fullscreen-btn" class="dock-btn dock-btn--fullscreen" aria-pressed="false" aria-label="Full screen content mode (f)" title="Full screen content mode (f)" data-i18n-aria-label="nav.fullscreenEnterAria" data-i18n-title="nav.fullscreenEnterAria">
+      <svg class="icon-expand" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>
+      </svg>
+      <svg class="icon-compress" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M8 3v3a2 2 0 0 1-2 2H3M21 8h-3a2 2 0 0 1-2-2V3M3 16h3a2 2 0 0 1 2 2v3M16 21v-3a2 2 0 0 1 2-2h3"/>
+      </svg>
+    </button>
   </nav>
 
   <!-- Compose Original Post Modal -->
