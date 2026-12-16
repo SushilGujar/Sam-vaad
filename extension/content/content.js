@@ -5,8 +5,15 @@
   const UI_CHROME_RE = /^(like|likes|comment|comments|reply|replies|repost|reposts|retweet|share|send|save|more|see more|see less|follow|following|sponsored|suggested for you|translated|view all \d+ comments|add a comment.*|\d+[.,]?\d*[kmb]?|\d+\s*[smhdw])$/i;
 
   const seenDecoratedSignatures = new Set();
-  const autoSyncedIds = new Set();
+  const autoSyncedRichness = new Map();
   let autoSyncTimer = null;
+
+  function postRichnessKey(post) {
+    const txtLen = String(post?.text || '').trim().length;
+    const mediaLen = Array.isArray(post?.metadata?.media) ? post.metadata.media.length : 0;
+    const quoteLen = String(post?.quoted_text || '').trim().length;
+    return `${txtLen}:${mediaLen}:${quoteLen}`;
+  }
 
   function detectPlatformFromHost() {
     const h = location.hostname.toLowerCase();
@@ -117,33 +124,244 @@
     return media;
   }
 
+  function isPromotedXPost(el) {
+    if (el.querySelector('[data-testid="placementTracking"]')) return true;
+    for (const span of el.querySelectorAll('span')) {
+      if (span.closest('[data-testid="tweetText"]')) continue;
+      const t = (span.textContent || '').trim();
+      if (t === 'Ad' || t === 'Promoted') return true;
+    }
+    return false;
+  }
+
+  function parseXUserBox(userBox) {
+    let author = '';
+    let handle = '';
+    if (!userBox) return { author, handle };
+    const spans = Array.from(userBox.querySelectorAll('span'))
+      .map((s) => (s.textContent || '').trim())
+      .filter((t) => t && t !== '·');
+    const handleCandidate = spans.find((t) => t.startsWith('@'));
+    if (handleCandidate) handle = handleCandidate;
+    const nameCandidate = spans.find((t) => !t.startsWith('@') && t.length > 0);
+    if (nameCandidate) author = nameCandidate;
+    return { author, handle };
+  }
+
+  function canonicalXStatusUrl(el) {
+    const timeLink = el.querySelector('time')?.closest('a[href*="/status/"]');
+    const candidates = [
+      timeLink,
+      ...Array.from(el.querySelectorAll('a[href*="/status/"]')),
+    ].filter(Boolean);
+    for (const a of candidates) {
+      const href = cleanUrl(a.href);
+      const m = href.match(/^(https?:\/\/(?:x\.com|twitter\.com)\/[^/?#]+\/status\/(\d+))/i);
+      if (m) {
+        return { postUrl: m[1], statusId: m[2] };
+      }
+    }
+    return { postUrl: location.href, statusId: '' };
+  }
+
+  function findXQuotedContainer(el) {
+    const userBoxes = Array.from(el.querySelectorAll('[data-testid="User-Name"]'));
+    if (userBoxes.length > 1) {
+      const quotedUserBox = userBoxes[1];
+      const card =
+        quotedUserBox.closest('div[role="link"]') ||
+        quotedUserBox.closest('div[tabindex="0"]') ||
+        quotedUserBox.parentElement?.parentElement;
+      if (card && card !== el) return card;
+    }
+    const textEls = Array.from(el.querySelectorAll('[data-testid="tweetText"]'));
+    if (textEls.length > 1) {
+      const card =
+        textEls[1].closest('div[role="link"]') ||
+        textEls[1].closest('div[tabindex="0"]');
+      if (card && card !== el) return card;
+    }
+    return null;
+  }
+
+  function extractXVideoMedia(container, postUrl) {
+    const media = [];
+    const seen = new Set();
+
+    for (const video of container.querySelectorAll('video')) {
+      const poster = video.poster || '';
+      const src = video.currentSrc || video.src || '';
+      if (src && src.startsWith('https://video.twimg.com/') && !seen.has(src)) {
+        seen.add(src);
+        media.push({
+          type: 'video',
+          url: src,
+          thumbnail: poster,
+          alt: 'X video',
+        });
+      } else if (poster && !poster.startsWith('data:') && !seen.has(poster)) {
+        seen.add(poster);
+        media.push({
+          type: 'video_poster',
+          url: postUrl,
+          thumbnail: poster,
+          alt: 'Watch video on X',
+        });
+      }
+    }
+
+    const thumbMatchers = [
+      'pbs.twimg.com/amplify_video_thumb/',
+      'pbs.twimg.com/ext_tw_video_thumb/',
+      'pbs.twimg.com/tweet_video_thumb/',
+    ];
+    for (const img of container.querySelectorAll('img[src]')) {
+      const src = img.currentSrc || img.src || '';
+      if (!src || seen.has(src)) continue;
+      if (!thumbMatchers.some((m) => src.includes(m))) continue;
+      seen.add(src);
+      media.push({
+        type: 'video_poster',
+        url: postUrl,
+        thumbnail: src,
+        alt: (img.alt || '').trim() || 'Watch video on X',
+      });
+    }
+    return media;
+  }
+
+  function extractXCardPreview(el) {
+    const card = el.querySelector('[data-testid="card.wrapper"]');
+    if (!card) return null;
+    if (card.querySelector('[data-testid="cardPoll"]')) return null;
+
+    let href = '';
+    for (const a of card.querySelectorAll('a[href^="http"]')) {
+      const u = cleanUrl(a.href);
+      if (u) {
+        href = u;
+        break;
+      }
+    }
+
+    const lines = [];
+    const seen = new Set();
+    for (const node of card.querySelectorAll('span, div[dir="auto"]')) {
+      if (node.querySelector('span, div[dir="auto"]')) continue;
+      const t = (node.innerText || '').trim();
+      if (!t || t.length < 3 || seen.has(t) || UI_CHROME_RE.test(t)) continue;
+      seen.add(t);
+      lines.push(t);
+      if (lines.length >= 4) break;
+    }
+
+    const cardImg = card.querySelector('img[src*="pbs.twimg.com/card_img"], img[src*="pbs.twimg.com/media"], img[src*="pbs.twimg.com/amplify_video_thumb"]');
+    const thumbnail = cardImg ? (cardImg.currentSrc || cardImg.src || '') : '';
+
+    if (!href && !lines.length && !thumbnail) return null;
+
+    let domain = '';
+    const domainLine = lines.find((l) => /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(l));
+    if (domainLine) {
+      domain = domainLine.toLowerCase();
+    } else if (href) {
+      try {
+        domain = new URL(href).hostname.replace(/^www\./i, '');
+      } catch {
+        domain = '';
+      }
+    }
+
+    const contentLines = lines.filter((l) => l !== domainLine);
+    const title = contentLines[0] || '';
+    const description = contentLines.slice(1).join(' — ');
+
+    return {
+      type: 'link',
+      url: href || location.href,
+      title: title.slice(0, 220),
+      description: description.slice(0, 360),
+      thumbnail,
+      domain,
+    };
+  }
+
+  function extractXPollText(el) {
+    const poll = el.querySelector('[data-testid="cardPoll"]');
+    if (!poll) return '';
+    const lines = [];
+    const seen = new Set();
+    for (const span of poll.querySelectorAll('span')) {
+      if (span.querySelector('span')) continue;
+      const t = (span.innerText || '').trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      lines.push(t);
+    }
+    return lines.length ? `Poll: ${lines.join(' · ')}` : '';
+  }
+
   function extractXPost(el) {
-    const textEl = el.querySelector('[data-testid="tweetText"]');
-    const text = getCleanTextWithoutInjected(textEl);
-    if (text.length < 12) return null;
+    if (isPromotedXPost(el)) return null;
 
-    let author = 'X User';
-    let handle = '@x';
-    const userBox = el.querySelector('[data-testid="User-Name"]');
-    if (userBox) {
-      const spans = Array.from(userBox.querySelectorAll('span'))
-        .map((s) => (s.textContent || '').trim())
-        .filter((t) => t && t !== '·');
-      const handleCandidate = spans.find((t) => t.startsWith('@'));
-      if (handleCandidate) handle = handleCandidate;
-      const nameCandidate = spans.find((t) => !t.startsWith('@') && t.length > 0);
-      if (nameCandidate) author = nameCandidate;
+    const quotedCard = findXQuotedContainer(el);
+    const allTextEls = Array.from(el.querySelectorAll('[data-testid="tweetText"]'));
+    const primaryTextEl = allTextEls.find((t) => !quotedCard || !quotedCard.contains(t)) || null;
+    let text = getCleanTextWithoutInjected(primaryTextEl)
+      .replace(/\s*Show more\s*$/i, '')
+      .trim();
+
+    // Check for X Article content if present
+    const articleView = el.querySelector('[data-testid="twitterArticleReadView"]');
+    if (articleView) {
+      const articleText = getCleanTextWithoutInjected(articleView);
+      if (articleText.length > text.length) {
+        text = articleText;
+      }
     }
 
-    let postUrl = location.href;
-    let statusId = '';
-    const statusLink = el.querySelector('a[href*="/status/"]');
-    if (statusLink) {
-      postUrl = cleanUrl(statusLink.href) || location.href;
-      const m = statusLink.getAttribute('href')?.match(/\/status\/(\d+)/);
-      if (m) statusId = m[1];
+    // Extract quoted tweet context (author, handle, full quoted text)
+    let quotedText = '';
+    if (quotedCard) {
+      const qUser = parseXUserBox(quotedCard.querySelector('[data-testid="User-Name"]'));
+      const qTextEl = quotedCard.querySelector('[data-testid="tweetText"]');
+      const qBody = getCleanTextWithoutInjected(qTextEl).replace(/\s*Show more\s*$/i, '').trim();
+      if (qBody) {
+        const qHeader = qUser.author || qUser.handle
+          ? `${qUser.author || qUser.handle}${qUser.handle && qUser.author ? ` (${qUser.handle})` : ''}: `
+          : '';
+        quotedText = `${qHeader}${qBody}`.slice(0, 4000);
+      }
     }
 
+    // Extract poll & link card context
+    const pollText = extractXPollText(el);
+    if (pollText) {
+      text = text ? `${text}\n\n${pollText}` : pollText;
+    }
+
+    // Extract "Replying to @..." context line when present
+    for (const div of el.querySelectorAll('div[dir="ltr"]')) {
+      if (div.closest('[data-testid="tweetText"]') || (quotedCard && quotedCard.contains(div))) continue;
+      const t = (div.innerText || '').trim();
+      if (/^Replying to\s+@/i.test(t) && t.length <= 160) {
+        if (!text.startsWith('Replying to')) {
+          text = text ? `${t}\n${text}` : t;
+        }
+        break;
+      }
+    }
+
+    const cardPreview = extractXCardPreview(el);
+    if (!text && cardPreview?.title) {
+      text = [cardPreview.title, cardPreview.description].filter(Boolean).join(' — ');
+    }
+
+    const { author: parsedAuthor, handle: parsedHandle } = parseXUserBox(el.querySelector('[data-testid="User-Name"]'));
+    const author = parsedAuthor || 'X User';
+    const handle = parsedHandle || '@x';
+
+    const { postUrl, statusId } = canonicalXStatusUrl(el);
     const timeEl = el.querySelector('time[datetime]');
     const createdAt = timeEl?.getAttribute('datetime') || new Date().toISOString();
 
@@ -153,27 +371,56 @@
     const likes = parseCompactCount(el.querySelector('[data-testid="like"]')?.getAttribute('aria-label'));
     const reposts = parseCompactCount(el.querySelector('[data-testid="retweet"]')?.getAttribute('aria-label'));
     const replies = parseCompactCount(el.querySelector('[data-testid="reply"]')?.getAttribute('aria-label'));
+    const views = parseCompactCount(el.querySelector('a[href*="/analytics"]')?.getAttribute('aria-label'));
 
-    const media = extractImages(el, ['pbs.twimg.com/media'], 140);
+    // Combine photos, video posters, and rich link/article card previews
+    const media = [];
+    const seenMediaKey = new Set();
+    const pushMedia = (item) => {
+      const k = `${item.type}:${item.thumbnail || item.url}`;
+      if (!item.url || seenMediaKey.has(k)) return;
+      seenMediaKey.add(k);
+      media.push(item);
+    };
+
+    for (const img of extractImages(el, ['pbs.twimg.com/media'], 100)) {
+      pushMedia(img);
+    }
+    for (const vid of extractXVideoMedia(el, postUrl)) {
+      pushMedia(vid);
+    }
+    if (cardPreview) {
+      pushMedia(cardPreview);
+    }
+
+    if (text.length < 12 && !quotedText) return null;
+
     const externalUrls = extractExternalUrls(el, 'x.com');
+    if (cardPreview?.url && !cardPreview.url.includes('x.com') && !externalUrls.includes(cardPreview.url)) {
+      externalUrls.unshift(cardPreview.url);
+    }
 
-    const id = statusId ? `x-ext-${statusId}` : `x-ext-${stableHash(`${handle}|${text.slice(0, 180)}`)}`;
+    const id = statusId ? `x-ext-${statusId}` : `x-ext-${stableHash(`${handle}|${(text || quotedText).slice(0, 180)}`)}`;
+    const distinctTypes = new Set(media.map((m) => m.type));
+    const mediaType = media.length === 0 ? 'text' : distinctTypes.size === 1 ? media[0].type : 'mixed';
 
     return {
       id,
       platform: 'x',
       author,
       author_handle: handle,
-      text: text.slice(0, 1400),
+      text: (text || quotedText).slice(0, 12000),
+      quoted_text: quotedText || null,
       url: postUrl,
       created_at: createdAt,
       is_repost: isRepost,
-      external_urls: externalUrls,
-      media_type: media.length ? 'image' : 'text',
-      metadata: media.length ? { media } : {},
+      external_urls: externalUrls.slice(0, 5),
+      media_type: mediaType,
+      metadata: media.length ? { media: media.slice(0, 5) } : {},
       likes,
       reposts,
       replies,
+      views,
     };
   }
 
@@ -528,14 +775,14 @@
     clearTimeout(autoSyncTimer);
     autoSyncTimer = setTimeout(async () => {
       try {
-        const posts = extractPostsPayload(25).filter((p) => !autoSyncedIds.has(p.id));
+        const posts = extractPostsPayload(25).filter((p) => autoSyncedRichness.get(p.id) !== postRichnessKey(p));
         if (!posts.length) return;
         const resp = await chrome.runtime.sendMessage({
           type: 'AUTO_SYNC_POSTS',
           payload: { posts },
         });
         if (resp?.ok) {
-          for (const p of posts) autoSyncedIds.add(p.id);
+          for (const p of posts) autoSyncedRichness.set(p.id, postRichnessKey(p));
         }
       } catch {
         // Extension context reloaded or offline

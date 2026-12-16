@@ -360,6 +360,115 @@ class TestVerityFeedPipeline(unittest.TestCase):
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev
 
+    def test_exponential_flood_limiter_and_timeouts(self) -> None:
+        from app.services.store import (
+            FLOOD_BASE_TIMEOUT_SECONDS,
+            FLOOD_MAX_TIMEOUT_SECONDS,
+            list_source_rate_limits,
+            record_source_flood,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "flood_samvad.db")
+            try:
+                # 1. Verify exact exponential timeout progression & poll idempotency
+                t0 = datetime.now(timezone.utc)
+                s1 = record_source_flood("rss:arxiv", suppressed_count=4, now=t0)
+                self.assertEqual(s1["strikes"], 1)
+                self.assertEqual(s1["timeout_seconds"], FLOOD_BASE_TIMEOUT_SECONDS)  # 15m
+
+                # Repeated poll while timed out must NOT escalate strikes
+                s1_poll = record_source_flood("rss:arxiv", suppressed_count=5, now=t0 + timedelta(minutes=2))
+                self.assertTrue(s1_poll["already_timed_out"])
+                self.assertEqual(s1_poll["strikes"], 1)
+
+                # After timeout expires, next flood escalates exponentially: 30m -> 1h -> 2h
+                t1 = t0 + timedelta(seconds=FLOOD_BASE_TIMEOUT_SECONDS + 5)
+                s2 = record_source_flood("rss:arxiv", suppressed_count=4, now=t1)
+                self.assertEqual(s2["strikes"], 2)
+                self.assertEqual(s2["timeout_seconds"], FLOOD_BASE_TIMEOUT_SECONDS * 2)
+
+                t2 = t1 + timedelta(seconds=FLOOD_BASE_TIMEOUT_SECONDS * 2 + 5)
+                s3 = record_source_flood("rss:arxiv", suppressed_count=4, now=t2)
+                self.assertEqual(s3["strikes"], 3)
+                self.assertEqual(s3["timeout_seconds"], FLOOD_BASE_TIMEOUT_SECONDS * 4)
+
+                # After 24h quiet, strikes decay back to 1
+                t_quiet = t2 + timedelta(hours=25)
+                s_reset = record_source_flood("rss:arxiv", suppressed_count=3, now=t_quiet)
+                self.assertEqual(s_reset["strikes"], 1)
+                self.assertLessEqual(s_reset["timeout_seconds"], FLOOD_MAX_TIMEOUT_SECONDS)
+
+                # 2. End-to-end pipeline enforcement against a flooding account (5 distinct topics)
+                flood_texts = [
+                    "Exoplanet spectroscopy reveals sodium vapor clouds orbiting a warm Neptune star system.",
+                    "Deep-sea hydrothermal vents host previously unknown chemosynthetic tube worm colonies.",
+                    "Solid-state lithium ceramic electrolytes withstand two thousand rapid charging cycles.",
+                    "Post-quantum lattice cryptography benchmarks show sub-millisecond TLS handshake times.",
+                    "Municipal rail electrification reduced metropolitan commuter diesel emissions by forty percent.",
+                ]
+                flood_posts = [
+                    RawPost(
+                        id=f"flood-{i}",
+                        platform=Platform.RSS,
+                        author="FloodWire",
+                        author_handle="FloodWire",
+                        text=txt,
+                    )
+                    for i, txt in enumerate(flood_texts, start=1)
+                ]
+                normal_post = RawPost(
+                    id="normal-1",
+                    platform=Platform.BLUESKY,
+                    author="Normal Author",
+                    author_handle="@normal.bsky.social",
+                    text="Ocean temperature measurements from North Atlantic buoys show steady autumn cooling.",
+                )
+
+                # First refresh: flooding source capped to 1 top post, 4 suppressed, Strike 1 timeout set
+                res1 = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            target_language="en",
+                            include_demo=False,
+                            include_live=False,
+                            custom_posts=[*flood_posts, normal_post],
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                kept_flood_1 = [p for p in res1.original_posts if p.author == "FloodWire"]
+                kept_normal_1 = [p for p in res1.original_posts if p.author == "Normal Author"]
+                self.assertEqual(len(kept_flood_1), 1)
+                self.assertEqual(len(kept_normal_1), 1)
+                flood_noise_1 = [n for n in res1.filtered_noise if "Flood limited" in n.reason]
+                self.assertEqual(len(flood_noise_1), 4)
+                self.assertIn("rss:floodwire", list_source_rate_limits())
+
+                # Second refresh while in timeout: flooding source held at 0 posts, normal author unaffected
+                res2 = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            target_language="en",
+                            include_demo=False,
+                            include_live=False,
+                            custom_posts=[*flood_posts, normal_post],
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                kept_flood_2 = [p for p in res2.original_posts if p.author == "FloodWire"]
+                kept_normal_2 = [p for p in res2.original_posts if p.author == "Normal Author"]
+                self.assertEqual(len(kept_flood_2), 0)
+                self.assertEqual(len(kept_normal_2), 1)
+                self.assertEqual(list_source_rate_limits()["rss:floodwire"]["strikes"], 1)
+            finally:
+                if prev is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev
+
 
 if __name__ == "__main__":
     unittest.main()

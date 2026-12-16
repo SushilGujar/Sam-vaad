@@ -986,6 +986,153 @@ class TestConnectors(unittest.TestCase):
                 else:
                     os.environ["X_BEARER_TOKEN"] = prev_x
 
+    def test_x_note_tweet_video_poster_and_synced_enrichment(self) -> None:
+        from app.schemas import FeedRequest, Platform, RawPost
+        from app.services.pipeline import normalize_media, process_feed
+        from app.services.store import ingest_synced_posts, list_user_posts
+
+        prev_x = os.environ.get("X_BEARER_TOKEN")
+        prev_db = os.environ.get("SAMVAD_DB_PATH")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "x_enrich.db")
+            os.environ["X_BEARER_TOKEN"] = "bearer-note-test"
+            try:
+                long_note = (
+                    "Full long-form X Note Tweet explaining the exact architecture behind our new inference cluster "
+                    "and benchmark methodology in detail so readers get complete context. https://t.co/doc123"
+                )
+
+                seen_params = []
+
+                async def fake_x_get(client_self, url, params=None, headers=None):
+                    seen_params.append(params or {})
+                    return _FakeResp(
+                        200,
+                        {
+                            "data": [
+                                {
+                                    "id": "555001",
+                                    "text": "Full long-form X Note Tweet explaining...",
+                                    "note_tweet": {
+                                        "text": long_note,
+                                        "entities": {
+                                            "urls": [
+                                                {
+                                                    "url": "https://t.co/doc123",
+                                                    "expanded_url": "https://example.org/inference-report",
+                                                    "title": "Inference Cluster Benchmark 2026",
+                                                    "description": "Measured throughput and latency across 8 nodes.",
+                                                    "images": [{"url": "https://example.org/card.png"}],
+                                                }
+                                            ]
+                                        },
+                                    },
+                                    "author_id": "u1",
+                                    "attachments": {"media_keys": ["m_vid"]},
+                                    "public_metrics": {"like_count": 88, "impression_count": 4200},
+                                }
+                            ],
+                            "includes": {
+                                "users": [{"id": "u1", "name": "Cluster Lab", "username": "clusterlab", "verified": True}],
+                                "media": [
+                                    {
+                                        "media_key": "m_vid",
+                                        "type": "video",
+                                        "preview_image_url": "https://pbs.twimg.com/amplify_video_thumb/555/img.jpg",
+                                    }
+                                ],
+                            },
+                        },
+                    )
+
+                with patch.object(httpx.AsyncClient, "get", fake_x_get):
+                    x_posts, x_st = asyncio.run(fetch_x_posts_with_status(query="inference"))
+
+                self.assertEqual(x_st["status"], "ok")
+                self.assertIn("note_tweet", seen_params[0].get("tweet.fields", ""))
+                self.assertEqual(len(x_posts), 1)
+                self.assertIn("complete context", x_posts[0].text)
+                self.assertIn("https://example.org/inference-report", x_posts[0].text)
+                _, norm_media = normalize_media(x_posts[0])
+                types = [m["type"] for m in norm_media]
+                self.assertIn("video_poster", types)
+                self.assertIn("link", types)
+                link_item = next(m for m in norm_media if m["type"] == "link")
+                self.assertEqual(link_item["title"], "Inference Cluster Benchmark 2026")
+                self.assertEqual(link_item["domain"], "example.org")
+
+                # Synced X post: initial truncated sync with /analytics URL gets upgraded on richer re-sync
+                n1 = ingest_synced_posts(
+                    [
+                        RawPost(
+                            id="x-ext-999111",
+                            platform=Platform.X,
+                            author="Alice",
+                            author_handle="@alice",
+                            text="Short truncated preview from timeline...",
+                            url="https://x.com/alice/status/999111/analytics",
+                        )
+                    ]
+                )
+                self.assertEqual(n1, 1)
+
+                n2 = ingest_synced_posts(
+                    [
+                        RawPost(
+                            id="x-ext-999111",
+                            platform=Platform.X,
+                            author="Alice",
+                            author_handle="@alice",
+                            text="Short truncated preview from timeline expanded into the full complete explanation with all supporting facts and context.",
+                            quoted_text="Bob (@bob): Original benchmark data published today with reproducible scripts.",
+                            url="https://x.com/alice/status/999111",
+                            media_type="video_poster",
+                            metadata={
+                                "media": [
+                                    {
+                                        "type": "video_poster",
+                                        "url": "https://x.com/alice/status/999111",
+                                        "thumbnail": "https://pbs.twimg.com/amplify_video_thumb/999/thumb.jpg",
+                                        "alt": "Watch video on X",
+                                    }
+                                ]
+                            },
+                            views=15400,
+                        )
+                    ]
+                )
+                self.assertEqual(n2, 1)
+
+                stored = list_user_posts()
+                self.assertEqual(len(stored), 1)
+                self.assertEqual(stored[0].url, "https://x.com/alice/status/999111")
+                self.assertIn("full complete explanation", stored[0].text)
+                self.assertIn("Bob (@bob):", stored[0].quoted_text or "")
+                self.assertEqual(stored[0].views, 15400)
+
+                feed_resp = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            include_demo=False,
+                            include_live=False,
+                            platforms=[Platform.X],
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                self.assertEqual(len(feed_resp.original_posts), 1)
+                self.assertIn("Bob (@bob):", feed_resp.original_posts[0].quoted_text or "")
+                self.assertEqual(feed_resp.original_posts[0].media[0]["type"], "video_poster")
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+                if prev_x is None:
+                    os.environ.pop("X_BEARER_TOKEN", None)
+                else:
+                    os.environ["X_BEARER_TOKEN"] = prev_x
+
 
 if __name__ == "__main__":
     unittest.main()

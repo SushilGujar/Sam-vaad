@@ -2833,6 +2833,32 @@
     margin: 0;
   }
 
+  .post-media__video-poster {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    border-radius: 0.7rem;
+  }
+  .video-poster-play {
+    position: absolute;
+    inset-block-end: 0.7rem;
+    inset-inline-start: 0.7rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.32rem 0.75rem;
+    border-radius: 999px;
+    background: rgb(15 23 42 / 0.82);
+    color: #fff;
+    font-size: 0.8rem;
+    font-weight: 650;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.28);
+  }
+  .post-media__video-poster:hover .video-poster-play {
+    background: var(--accent);
+  }
+
   /* Full-screen / Zoom distraction-free content mode */
   .subtle-nav-btn--icon {
     display: inline-grid;

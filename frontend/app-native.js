@@ -487,12 +487,26 @@ function media(post) {
   if (!items.length) return null;
 
   const grid = el('div', { className: 'post-media' });
-  for (const item of items.slice(0, 4)) {
+  for (const item of items.slice(0, 5)) {
     if (!item.url) continue;
     if (item.type === 'video') {
       const v = el('video', { className: 'post-media__video', controls: true, preload: 'metadata' });
+      if (item.thumbnail) v.poster = item.thumbnail;
       v.src = item.url;
       grid.append(v);
+    } else if (item.type === 'video_poster') {
+      const a = el('a', {
+        className: 'post-media__link post-media__video-poster',
+        href: item.url,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        'aria-label': item.alt || 'Watch video',
+      });
+      if (item.thumbnail) {
+        a.append(el('img', { className: 'post-media__image', src: item.thumbnail, alt: item.alt || 'Video preview', loading: 'lazy' }));
+      }
+      a.append(el('span', { className: 'video-poster-play', textContent: '▶ Watch video ↗' }));
+      grid.append(a);
     } else if (item.type === 'audio') {
       const a = el('audio', { className: 'post-media__audio', controls: true });
       a.src = item.url;

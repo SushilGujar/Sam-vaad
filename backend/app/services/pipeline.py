@@ -29,7 +29,9 @@ from app.services.store import (
     list_followed,
     list_hidden_keys,
     list_post_views,
+    list_source_rate_limits,
     list_user_posts,
+    record_source_flood,
     upsert_post_fingerprints,
 )
 from app.services.connectors import (
@@ -65,12 +67,16 @@ def normalize_media(post: RawPost) -> tuple[str, List[Dict[str, object]]]:
             continue
         url = item.get("url") or item.get("src") or item.get("thumb")
         if url:
-            media.append({
+            norm_item: Dict[str, object] = {
                 "type": item.get("type") or "image",
                 "url": str(url),
                 "thumbnail": item.get("thumbnail") or item.get("preview"),
                 "alt": item.get("alt") or item.get("description") or "",
-            })
+            }
+            for extra_key in ("title", "description", "domain"):
+                if item.get(extra_key):
+                    norm_item[extra_key] = str(item[extra_key])
+            media.append(norm_item)
 
     direct_url = metadata.get("media_url") or metadata.get("image_url") or metadata.get("video_url") or metadata.get("audio_url")
     if direct_url:
@@ -627,6 +633,114 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
         return (recency + p.fact_score * 0.65, p.fact_score, p.signal_score)
 
     original_posts.sort(key=_post_sort_key, reverse=True)
+
+    # Step 6: Per-author/source exponential flood limiter & anti-clumping spread
+    # Prevents any single noisy account or RSS wire (e.g. arXiv, bots, hyper-posters)
+    # from flooding the feed, applying exponential cooldown timeouts (15m -> 30m -> 1h -> ... -> 24h).
+    FLOOD_BURST_CAP = 2
+    FOLLOWED_BURST_CAP = 4
+
+    def _source_key(p: ProcessedPost) -> str:
+        ident = (p.author_handle or p.author or p.platform.value).strip().lower()
+        return f"{p.platform.value}:{ident}"
+
+    def _fmt_timeout(seconds: int) -> str:
+        if seconds >= 3600:
+            hrs = max(1, round(seconds / 3600))
+            return f"{hrs}h"
+        mins = max(1, round(seconds / 60))
+        return f"{mins}m"
+
+    rate_limits = list_source_rate_limits()
+    by_source: Dict[str, List[ProcessedPost]] = {}
+    for p in original_posts:
+        by_source.setdefault(_source_key(p), []).append(p)
+
+    # Identify active timeouts and new flood bursts
+    source_allowed_quota: Dict[str, int] = {}
+    source_reason_map: Dict[str, str] = {}
+
+    for src_key, group in by_source.items():
+        sample = group[0]
+        if sample.platform == Platform.MANUAL:
+            source_allowed_quota[src_key] = len(group)
+            continue
+        if sample.followed_author:
+            source_allowed_quota[src_key] = FOLLOWED_BURST_CAP
+            if len(group) > FOLLOWED_BURST_CAP:
+                source_reason_map[src_key] = f"burst cap ({FOLLOWED_BURST_CAP} per refresh)"
+            continue
+
+        rl = rate_limits.get(src_key)
+        active_remaining = 0
+        if rl and rl.get("cooldown_until"):
+            try:
+                cd_dt = datetime.fromisoformat(str(rl["cooldown_until"]).replace("Z", "+00:00"))
+                if cd_dt.tzinfo is None:
+                    cd_dt = cd_dt.replace(tzinfo=timezone.utc)
+                active_remaining = int((cd_dt - now_dt).total_seconds())
+            except Exception:
+                active_remaining = 0
+
+        if active_remaining > 0:
+            # Source is currently serving an exponential flood timeout -> hold at 0 posts
+            record_source_flood(src_key, suppressed_count=len(group), now=now_dt)
+            strikes = int(rl.get("strikes", 1))
+            source_allowed_quota[src_key] = 0
+            source_reason_map[src_key] = (
+                f"flood timeout active (strike {strikes} · {_fmt_timeout(active_remaining)} remaining)"
+            )
+        elif len(group) > FLOOD_BURST_CAP:
+            # New flood burst detected -> keep 1 top post, trigger exponential timeout for subsequent fetches
+            excess = len(group) - 1
+            info = record_source_flood(src_key, suppressed_count=excess, now=now_dt)
+            source_allowed_quota[src_key] = 1
+            source_reason_map[src_key] = (
+                f"flood rate-limited (strike {info['strikes']} · {_fmt_timeout(info['timeout_seconds'])} timeout)"
+            )
+        else:
+            source_allowed_quota[src_key] = FLOOD_BURST_CAP
+
+    throttled_posts: List[ProcessedPost] = []
+    source_used: Dict[str, int] = {}
+    for p in original_posts:
+        src_key = _source_key(p)
+        used = source_used.get(src_key, 0)
+        quota = source_allowed_quota.get(src_key, FLOOD_BURST_CAP)
+        if p.bookmarked or used < quota:
+            throttled_posts.append(p)
+            source_used[src_key] = used + 1
+        else:
+            reason_txt = source_reason_map.get(src_key, "source flood rate limit")
+            filtered_noise.append(
+                SuppressedItem(
+                    id=p.id,
+                    platform=p.platform,
+                    author=p.author,
+                    url=p.url,
+                    text=p.original_text,
+                    category="noise",
+                    reason=f"Flood limited ({reason_txt})",
+                    signal_score=p.signal_score,
+                )
+            )
+
+    # Spread posts so the same author/source doesn't appear back-to-back when other sources exist
+    spread_posts: List[ProcessedPost] = []
+    pool = list(throttled_posts)
+    last_src = ""
+    while pool:
+        pick_idx = 0
+        if last_src:
+            for idx, cand in enumerate(pool):
+                if _source_key(cand) != last_src:
+                    pick_idx = idx
+                    break
+        chosen = pool.pop(pick_idx)
+        spread_posts.append(chosen)
+        last_src = _source_key(chosen)
+
+    original_posts = spread_posts
 
     # Anti-bot trending heatmaps extracted solely from deduplicated, non-noise originals:
     # 1. Subject & news (special names, proper nouns, uncommon words)

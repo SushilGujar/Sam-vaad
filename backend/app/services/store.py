@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app.schemas import Platform, RawPost
+from app.schemas import Platform, PostComment, RawPost
 
 BASE_SLEEP_SECONDS = 86400  # 24 hours base sleep after 1st viewed session (scales via ln(sessions))
 
@@ -127,6 +128,14 @@ def init_db() -> None:
                 payload TEXT NOT NULL,
                 expires_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS source_rate_limits (
+                source_key TEXT PRIMARY KEY,
+                strikes INTEGER NOT NULL DEFAULT 0,
+                cooldown_until TEXT NOT NULL DEFAULT '',
+                last_flood_at TEXT NOT NULL DEFAULT '',
+                suppressed_total INTEGER NOT NULL DEFAULT 0
+            );
             """
         )
 
@@ -195,19 +204,118 @@ def create_user_post(
     )
 
 
+_X_STATUS_SUFFIX_RE = re.compile(
+    r"^(https?://(?:x\.com|twitter\.com)/[^/?#]+/status/\d+)/(?:analytics|photo/\d+|video/\d+|quotes|retweets|likes).*$",
+    re.IGNORECASE,
+)
+
+
+def _normalize_post_url(platform: Platform, url: str) -> str:
+    clean = (url or "").strip()
+    if platform == Platform.X and clean:
+        m = _X_STATUS_SUFFIX_RE.match(clean)
+        if m:
+            return m.group(1)
+    return clean
+
+
+def _pack_post_metadata(p: RawPost) -> Dict[str, Any]:
+    meta = dict(p.metadata or {})
+    if p.quoted_text and p.quoted_text.strip():
+        meta["_quoted_text"] = p.quoted_text.strip()
+    if p.is_repost:
+        meta["_is_repost"] = True
+    if p.reposted_from:
+        meta["_reposted_from"] = p.reposted_from
+    if p.comments:
+        meta["_comments"] = [
+            c.model_dump() if hasattr(c, "model_dump") else dict(c)
+            for c in p.comments
+        ]
+    return meta
+
+
 def ingest_synced_posts(posts: List[RawPost]) -> int:
-    """Persist posts synced from the user's logged-in browser tabs via the Samvad extension."""
+    """Persist or enrich posts synced from the user's logged-in browser tabs via the Samvad extension."""
     init_db()
-    inserted = 0
+    inserted_or_enriched = 0
     with _connect() as conn:
         for p in posts:
             txt = (p.text or "").strip()
-            if len(txt) < 12:
+            if len(txt) < 12 and not (p.quoted_text and len(p.quoted_text.strip()) >= 12):
                 continue
             post_id = p.id or f"sync-{p.platform.value}-{uuid.uuid4().hex[:8]}"
-            existing = conn.execute("SELECT 1 FROM user_posts WHERE id = ? OR text = ?", (post_id, txt)).fetchone()
-            if existing:
+            clean_url = _normalize_post_url(p.platform, p.url or "")
+            new_meta = _pack_post_metadata(p)
+            new_urls = list(p.external_urls or [])
+
+            existing_by_id = conn.execute(
+                "SELECT id, text, url, external_urls, media_type, metadata, likes, reposts, replies, views FROM user_posts WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+
+            if existing_by_id:
+                old_text = str(existing_by_id["text"] or "")
+                old_url = str(existing_by_id["url"] or "")
+                old_meta = json.loads(existing_by_id["metadata"] or "{}")
+                old_urls = json.loads(existing_by_id["external_urls"] or "[]")
+                old_media = old_meta.get("media") if isinstance(old_meta.get("media"), list) else []
+                new_media = new_meta.get("media") if isinstance(new_meta.get("media"), list) else []
+
+                better_text = txt if len(txt) > len(old_text) else old_text
+                merged_meta = dict(old_meta)
+                if len(new_media) > len(old_media):
+                    merged_meta["media"] = new_media
+                if new_meta.get("_quoted_text") and len(str(new_meta["_quoted_text"])) > len(str(old_meta.get("_quoted_text") or "")):
+                    merged_meta["_quoted_text"] = new_meta["_quoted_text"]
+                if new_meta.get("_comments") and len(new_meta["_comments"]) > len(old_meta.get("_comments") or []):
+                    merged_meta["_comments"] = new_meta["_comments"]
+                if new_meta.get("_is_repost"):
+                    merged_meta["_is_repost"] = True
+                if new_meta.get("_reposted_from") and not old_meta.get("_reposted_from"):
+                    merged_meta["_reposted_from"] = new_meta["_reposted_from"]
+                for k, v in new_meta.items():
+                    if k not in merged_meta and v:
+                        merged_meta[k] = v
+
+                merged_urls = list(dict.fromkeys([*old_urls, *new_urls]))
+                better_url = clean_url if (clean_url and (not old_url or old_url != _normalize_post_url(p.platform, old_url))) else _normalize_post_url(p.platform, old_url)
+                better_media_type = p.media_type if len(new_media) > len(old_media) else (existing_by_id["media_type"] or p.media_type or "text")
+
+                changed = (
+                    better_text != old_text
+                    or better_url != old_url
+                    or merged_meta != old_meta
+                    or merged_urls != old_urls
+                )
+                if changed:
+                    conn.execute(
+                        """
+                        UPDATE user_posts
+                        SET text = ?, url = ?, external_urls = ?, media_type = ?, metadata = ?,
+                            likes = MAX(likes, ?), reposts = MAX(reposts, ?), replies = MAX(replies, ?), views = MAX(views, ?)
+                        WHERE id = ?
+                        """,
+                        (
+                            better_text,
+                            better_url,
+                            json.dumps(merged_urls),
+                            better_media_type,
+                            json.dumps(merged_meta),
+                            int(p.likes or 0),
+                            int(p.reposts or 0),
+                            int(p.replies or 0),
+                            int(p.views or 0),
+                            post_id,
+                        ),
+                    )
+                    inserted_or_enriched += 1
                 continue
+
+            existing_by_text = conn.execute("SELECT 1 FROM user_posts WHERE text = ?", (txt,)).fetchone()
+            if existing_by_text:
+                continue
+
             conn.execute(
                 """
                 INSERT INTO user_posts (
@@ -221,20 +329,20 @@ def ingest_synced_posts(posts: List[RawPost]) -> int:
                     p.author or p.platform.value,
                     p.author_handle or f"@{p.platform.value}",
                     txt,
-                    p.url or "",
+                    clean_url,
                     p.created_at or datetime.now(timezone.utc).isoformat(),
                     p.language,
-                    json.dumps(p.external_urls or []),
+                    json.dumps(new_urls),
                     p.media_type or "text",
-                    json.dumps(p.metadata or {}),
+                    json.dumps(new_meta),
                     int(p.likes or 0),
                     int(p.reposts or 0),
                     int(p.replies or 0),
                     int(p.views or 120),
                 ),
             )
-            inserted += 1
-    return inserted
+            inserted_or_enriched += 1
+    return inserted_or_enriched
 
 
 def list_user_posts() -> List[RawPost]:
@@ -243,21 +351,38 @@ def list_user_posts() -> List[RawPost]:
         rows = conn.execute("SELECT * FROM user_posts ORDER BY created_at DESC").fetchall()
     posts: List[RawPost] = []
     for r in rows:
+        plat = Platform(r["platform"])
+        meta = json.loads(r["metadata"] or "{}")
+        quoted_text = meta.get("_quoted_text") or None
+        is_repost = bool(meta.get("_is_repost", False))
+        reposted_from = meta.get("_reposted_from") or None
+        raw_comments = meta.get("_comments") if isinstance(meta.get("_comments"), list) else []
+        comments: List[PostComment] = []
+        for c in raw_comments:
+            if isinstance(c, dict) and c.get("id") and c.get("text"):
+                try:
+                    comments.append(PostComment(**c))
+                except Exception:
+                    pass
         posts.append(
             RawPost(
                 id=r["id"],
-                platform=Platform(r["platform"]),
+                platform=plat,
                 author=r["author"],
                 author_handle=r["author_handle"],
                 author_verified=True,
                 author_followers=1200,
                 text=r["text"],
-                url=r["url"],
+                url=_normalize_post_url(plat, r["url"]),
                 created_at=r["created_at"],
                 language=r["language"],
+                is_repost=is_repost,
+                reposted_from=reposted_from,
+                quoted_text=quoted_text,
                 external_urls=json.loads(r["external_urls"] or "[]"),
                 media_type=r["media_type"],
-                metadata=json.loads(r["metadata"] or "{}"),
+                metadata=meta,
+                comments=comments,
                 likes=r["likes"],
                 reposts=r["reposts"],
                 replies=r["replies"],
@@ -780,3 +905,123 @@ def pop_oauth_state(state: str, now: float) -> Optional[Dict[str, Any]]:
             return json.loads(row["payload"])
         except Exception:
             return None
+
+
+FLOOD_BASE_TIMEOUT_SECONDS = 900    # 15 minutes on Strike 1
+FLOOD_MAX_TIMEOUT_SECONDS = 86400   # 24 hours max cap
+FLOOD_STRIKE_DECAY_SECONDS = 86400  # Reset strikes after 24h without flooding
+
+
+def list_source_rate_limits() -> Dict[str, Dict[str, Any]]:
+    init_db()
+    with _connect() as conn:
+        rows = conn.execute("SELECT * FROM source_rate_limits").fetchall()
+    return {
+        str(r["source_key"]): {
+            "strikes": int(r["strikes"] or 0),
+            "cooldown_until": str(r["cooldown_until"] or ""),
+            "last_flood_at": str(r["last_flood_at"] or ""),
+            "suppressed_total": int(r["suppressed_total"] or 0),
+        }
+        for r in rows
+    }
+
+
+def record_source_flood(
+    source_key: str,
+    *,
+    suppressed_count: int = 1,
+    now: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Apply exponential backoff cooldown to a flooding author/source.
+    Timeout = min(24h, 15m * 2^(strikes - 1)):
+      Strike 1 -> 15m, Strike 2 -> 30m, Strike 3 -> 1h, Strike 4 -> 2h, ..., cap 24h.
+    If the source is already in an active cooldown, preserves the current timeout
+    without re-escalating strikes on repeated live polls.
+    """
+    init_db()
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM source_rate_limits WHERE source_key = ?",
+            (source_key,),
+        ).fetchone()
+
+        prev_strikes = int(row["strikes"]) if row else 0
+        prev_cooldown_str = str(row["cooldown_until"]) if row else ""
+        prev_last_str = str(row["last_flood_at"]) if row else ""
+        prev_suppressed = int(row["suppressed_total"]) if row else 0
+
+        # If already actively timed out, keep current strike & cooldown window
+        if prev_cooldown_str:
+            try:
+                cd_dt = datetime.fromisoformat(prev_cooldown_str.replace("Z", "+00:00"))
+                if cd_dt.tzinfo is None:
+                    cd_dt = cd_dt.replace(tzinfo=timezone.utc)
+                remaining = int((cd_dt - now_dt).total_seconds())
+                if remaining > 0:
+                    new_suppressed = prev_suppressed + max(0, suppressed_count)
+                    conn.execute(
+                        "UPDATE source_rate_limits SET suppressed_total = ? WHERE source_key = ?",
+                        (new_suppressed, source_key),
+                    )
+                    return {
+                        "source_key": source_key,
+                        "strikes": prev_strikes,
+                        "timeout_seconds": remaining,
+                        "cooldown_until": prev_cooldown_str,
+                        "already_timed_out": True,
+                    }
+            except Exception:
+                pass
+
+        # Decay old strikes if the source stayed quiet for > 24h since last flood
+        if prev_last_str:
+            try:
+                last_dt = datetime.fromisoformat(prev_last_str.replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if (now_dt - last_dt).total_seconds() >= FLOOD_STRIKE_DECAY_SECONDS:
+                    prev_strikes = 0
+            except Exception:
+                pass
+
+        strikes = prev_strikes + 1
+        timeout_seconds = min(
+            FLOOD_MAX_TIMEOUT_SECONDS,
+            int(FLOOD_BASE_TIMEOUT_SECONDS * (2 ** (strikes - 1))),
+        )
+        cooldown_until = (now_dt + timedelta(seconds=timeout_seconds)).isoformat()
+        now_iso = now_dt.isoformat()
+        new_suppressed = prev_suppressed + max(0, suppressed_count)
+
+        conn.execute(
+            """
+            INSERT INTO source_rate_limits (source_key, strikes, cooldown_until, last_flood_at, suppressed_total)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(source_key) DO UPDATE SET
+                strikes = excluded.strikes,
+                cooldown_until = excluded.cooldown_until,
+                last_flood_at = excluded.last_flood_at,
+                suppressed_total = excluded.suppressed_total
+            """,
+            (source_key, strikes, cooldown_until, now_iso, new_suppressed),
+        )
+
+    return {
+        "source_key": source_key,
+        "strikes": strikes,
+        "timeout_seconds": timeout_seconds,
+        "cooldown_until": cooldown_until,
+        "already_timed_out": False,
+    }
+
+
+def clear_source_rate_limit(source_key: str) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM source_rate_limits WHERE source_key = ?", (source_key,))

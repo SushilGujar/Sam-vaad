@@ -1021,9 +1021,9 @@ async def fetch_reddit_posts(query: str, limit: int = 8) -> List[RawPost]:
 
 async def fetch_rss_posts_with_status(
     feed_urls: Optional[List[str]] = None,
-    limit: int = 6,
+    limit: int = 4,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
-    urls = feed_urls or ["https://hnrss.org/frontpage", "https://export.arxiv.org/rss/cs.AI"]
+    urls = feed_urls or ["https://hnrss.org/frontpage"]
     results: List[RawPost] = []
     errors: List[str] = []
     try:
@@ -1155,9 +1155,9 @@ async def fetch_x_posts_with_status(
                     params={
                         "query": f"{query.strip()} -is:retweet",
                         "max_results": max(10, min(limit, 50)),
-                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id,referenced_tweets",
+                        "tweet.fields": "created_at,text,note_tweet,public_metrics,attachments,entities,author_id,referenced_tweets",
                         "expansions": "attachments.media_keys,author_id,referenced_tweets.id,referenced_tweets.id.author_id",
-                        "media.fields": "type,url,preview_image_url,alt_text",
+                        "media.fields": "type,url,preview_image_url,alt_text,variants",
                         "user.fields": "name,username,verified",
                     },
                     headers=headers,
@@ -1177,9 +1177,9 @@ async def fetch_x_posts_with_status(
                     f"https://api.x.com/2/users/{default_user['id']}/timelines/reverse_chronological",
                     params={
                         "max_results": max(5, min(limit, 100)),
-                        "tweet.fields": "created_at,text,public_metrics,attachments,entities,author_id,referenced_tweets",
+                        "tweet.fields": "created_at,text,note_tweet,public_metrics,attachments,entities,author_id,referenced_tweets",
                         "expansions": "attachments.media_keys,author_id,referenced_tweets.id,referenced_tweets.id.author_id",
-                        "media.fields": "type,url,preview_image_url,alt_text",
+                        "media.fields": "type,url,preview_image_url,alt_text,variants",
                         "user.fields": "name,username,verified",
                     },
                     headers=headers,
@@ -1189,9 +1189,9 @@ async def fetch_x_posts_with_status(
                         f"https://api.x.com/2/users/{default_user['id']}/tweets",
                         params={
                             "max_results": max(5, min(limit, 100)),
-                            "tweet.fields": "created_at,text,public_metrics,attachments,entities,referenced_tweets",
+                            "tweet.fields": "created_at,text,note_tweet,public_metrics,attachments,entities,referenced_tweets",
                             "expansions": "attachments.media_keys,referenced_tweets.id,referenced_tweets.id.author_id",
-                            "media.fields": "type,url,preview_image_url,alt_text",
+                            "media.fields": "type,url,preview_image_url,alt_text,variants",
                             "user.fields": "name,username,verified",
                         },
                         headers=headers,
@@ -1204,36 +1204,90 @@ async def fetch_x_posts_with_status(
             users_by_id = {u["id"]: u for u in data.get("includes", {}).get("users", [])}
             tweets_by_id = {t["id"]: t for t in data.get("includes", {}).get("tweets", [])}
 
+            def _x_full_text(t_row: Dict[str, Any]) -> str:
+                note_obj = t_row.get("note_tweet")
+                base = (note_obj.get("text") if isinstance(note_obj, dict) else "") or t_row.get("text", "")
+                entities = (note_obj.get("entities") if isinstance(note_obj, dict) else None) or t_row.get("entities") or {}
+                for u in entities.get("urls") or []:
+                    short = u.get("url")
+                    expanded = u.get("unwound_url") or u.get("expanded_url")
+                    if short and expanded and "twitter.com" not in expanded and "x.com" not in expanded:
+                        base = base.replace(short, expanded)
+                return base.strip()
+
             def _build_x_raw_post(
                 t_row: Dict[str, Any],
                 *,
                 is_repost: bool = False,
                 reposted_from: Optional[str] = None,
             ) -> RawPost:
+                t_author = users_by_id.get(t_row.get("author_id"), default_user)
+                t_user = t_author.get("username", "x")
+                tweet_url = f"https://x.com/{t_user}/status/{t_row['id']}"
+
                 t_media = []
                 for key in (t_row.get("attachments") or {}).get("media_keys", []):
                     item = media_by_key.get(key, {})
-                    media_url = item.get("url") or item.get("preview_image_url")
-                    if media_url:
-                        t_media.append({"type": item.get("type", "image"), "url": media_url, "thumbnail": item.get("preview_image_url"), "alt": item.get("alt_text") or ""})
+                    kind = str(item.get("type") or "photo").lower()
+                    if kind in {"video", "animated_gif"}:
+                        variants = [
+                            v for v in (item.get("variants") or [])
+                            if v.get("content_type") == "video/mp4" and v.get("url")
+                        ]
+                        variants.sort(key=lambda v: int(v.get("bit_rate") or 0), reverse=True)
+                        if variants:
+                            t_media.append({
+                                "type": "video",
+                                "url": variants[0]["url"],
+                                "thumbnail": item.get("preview_image_url") or "",
+                                "alt": item.get("alt_text") or "X video",
+                            })
+                        elif item.get("preview_image_url"):
+                            t_media.append({
+                                "type": "video_poster",
+                                "url": tweet_url,
+                                "thumbnail": item["preview_image_url"],
+                                "alt": item.get("alt_text") or "Watch video on X",
+                            })
+                    else:
+                        media_url = item.get("url") or item.get("preview_image_url")
+                        if media_url:
+                            t_media.append({
+                                "type": "image",
+                                "url": media_url,
+                                "thumbnail": item.get("preview_image_url"),
+                                "alt": item.get("alt_text") or "",
+                            })
 
-                t_urls = [
-                    u.get("expanded_url")
-                    for u in (t_row.get("entities") or {}).get("urls", [])
-                    if u.get("expanded_url") and "twitter.com" not in u.get("expanded_url") and "x.com" not in u.get("expanded_url")
-                ]
+                t_urls: List[str] = []
+                url_entities = ((t_row.get("note_tweet") or {}).get("entities") or {}).get("urls") or (t_row.get("entities") or {}).get("urls") or []
+                for u in url_entities:
+                    exp = u.get("unwound_url") or u.get("expanded_url") or ""
+                    if exp and "twitter.com" not in exp and "x.com" not in exp:
+                        if exp not in t_urls:
+                            t_urls.append(exp)
+                        if u.get("title") and not any(m.get("type") == "link" for m in t_media):
+                            imgs = u.get("images") or []
+                            thumb = imgs[0].get("url") if imgs and isinstance(imgs[0], dict) else ""
+                            t_media.append({
+                                "type": "link",
+                                "url": _clean_external_url(exp) or exp,
+                                "title": str(u.get("title") or "").strip(),
+                                "description": str(u.get("description") or "").strip(),
+                                "thumbnail": thumb,
+                                "domain": _url_domain(exp),
+                            })
+
                 t_metrics = t_row.get("public_metrics", {})
-                t_author = users_by_id.get(t_row.get("author_id"), default_user)
-                t_user = t_author.get("username", "x")
                 return RawPost(
                     id=f"x-oauth-{t_row['id']}",
                     platform=Platform.X,
                     author=t_author.get("name") or t_user,
                     author_handle=f"@{t_user}",
                     author_verified=bool(t_author.get("verified", False)),
-                    url=f"https://x.com/{t_user}/status/{t_row['id']}",
+                    url=tweet_url,
                     created_at=t_row.get("created_at") or datetime.now(timezone.utc).isoformat(),
-                    text=t_row.get("text", ""),
+                    text=_x_full_text(t_row),
                     is_repost=is_repost,
                     reposted_from=reposted_from,
                     external_urls=t_urls,
@@ -1265,7 +1319,7 @@ async def fetch_x_posts_with_status(
                     oid = str(orig_row["id"])
                     orig_post = posts_by_id.get(oid) or _build_x_raw_post(orig_row)
                     posts_by_id.setdefault(oid, orig_post)
-                    c_text = re.sub(r"\s*https://t\.co/\w+$", "", row.get("text", "")).strip()
+                    c_text = re.sub(r"\s*https://t\.co/\w+$", "", _x_full_text(row)).strip()
                     if c_text:
                         _append_comment_unique(
                             orig_post,

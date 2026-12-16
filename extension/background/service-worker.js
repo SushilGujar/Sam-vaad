@@ -8,7 +8,15 @@ const DEFAULT_SETTINGS = {
   hideNoise: true,
 };
 
-const syncedIdsMemory = new Set();
+const syncedRichnessMemory = new Map();
+
+function postRichnessKey(post) {
+  const txtLen = String(post?.text || '').trim().length;
+  const mediaLen = Array.isArray(post?.metadata?.media) ? post.metadata.media.length : 0;
+  const quoteLen = String(post?.quoted_text || '').trim().length;
+  const commentsLen = Array.isArray(post?.comments) ? post.comments.length : 0;
+  return `${txtLen}:${mediaLen}:${quoteLen}:${commentsLen}`;
+}
 
 function normalizeBaseUrl(raw) {
   const cleaned = String(raw || DEFAULT_SETTINGS.apiBaseUrl).trim().replace(/\/+$/, '');
@@ -99,8 +107,11 @@ async function recordSyncStats(posts, ingestedCount) {
 async function syncPostsToBackend(posts, { deduplicateInMemory = false } = {}) {
   const filtered = [];
   for (const post of posts || []) {
-    if (!post || !post.id || !post.text || post.text.trim().length < 12) continue;
-    if (deduplicateInMemory && syncedIdsMemory.has(post.id)) continue;
+    const hasBody = post?.text && post.text.trim().length >= 12;
+    const hasQuote = post?.quoted_text && post.quoted_text.trim().length >= 12;
+    if (!post || !post.id || (!hasBody && !hasQuote)) continue;
+    const key = postRichnessKey(post);
+    if (deduplicateInMemory && syncedRichnessMemory.get(post.id) === key) continue;
     filtered.push(post);
   }
   if (!filtered.length) {
@@ -109,10 +120,10 @@ async function syncPostsToBackend(posts, { deduplicateInMemory = false } = {}) {
 
   const result = await callBackend('/api/feed/ingest', { posts: filtered });
   for (const post of filtered) {
-    syncedIdsMemory.add(post.id);
-    if (syncedIdsMemory.size > 4000) {
-      const first = syncedIdsMemory.values().next().value;
-      syncedIdsMemory.delete(first);
+    syncedRichnessMemory.set(post.id, postRichnessKey(post));
+    if (syncedRichnessMemory.size > 4000) {
+      const first = syncedRichnessMemory.keys().next().value;
+      syncedRichnessMemory.delete(first);
     }
   }
   const stats = await recordSyncStats(filtered, Number(result.ingested || 0));

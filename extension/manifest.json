@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Samvad — Social Meta Feed",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Syncs your X, Facebook, Instagram, and Threads feeds into Samvad — extracting originals, filtering noise, scoring facts, and translating inline.",
   "icons": {
     "16": "icons/icon-16.png",
