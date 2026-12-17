@@ -848,8 +848,31 @@ async def fetch_mastodon_posts(query: str, limit: int = 8) -> List[RawPost]:
     return posts
 
 
+def _clean_rss_description(raw_html: str) -> Tuple[str, int, int]:
+    """Strip Hacker News / RSS boilerplate (Article URL, Comments URL, Points, # Comments) and return (text, points, comments)."""
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    text = soup.get_text(" ", strip=True)
+    points = 0
+    comments = 0
+    m_pts = re.search(r"\bPoints:\s*(\d+)", text, flags=re.I)
+    if m_pts:
+        points = int(m_pts.group(1))
+    m_com = re.search(r"#\s*Comments:\s*(\d+)", text, flags=re.I)
+    if m_com:
+        comments = int(m_com.group(1))
+    # Strip trailing HN/RSS metadata boilerplate
+    text = re.sub(r"\s*Article\s+URL:\s*https?://\S+", "", text, flags=re.I)
+    text = re.sub(r"\s*Comments\s+URL:\s*(?:https?://\S+)?", "", text, flags=re.I)
+    text = re.sub(r"\s*Points:\s*\d+", "", text, flags=re.I)
+    text = re.sub(r"\s*#\s*Comments:\s*\d+", "", text, flags=re.I)
+    text = re.sub(r"\s{2,}", " ", text).strip(" —-·:")
+    return text, points, comments
+
+
 def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: str, limit: int = 8) -> List[RawPost]:
     """Parse both RSS 2.0 (<item>) and Atom (<entry>) XML feeds cleanly."""
+    from email.utils import parsedate_to_datetime
+
     root = ET.fromstring(xml_text)
     atom_ns = "{http://www.w3.org/2005/Atom}"
     results: List[RawPost] = []
@@ -860,10 +883,23 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
             title = html.unescape((item.findtext("title") or "").strip())
             link = (item.findtext("link") or "").strip()
             desc_html = item.findtext("description") or ""
-            desc = BeautifulSoup(desc_html, "html.parser").get_text(" ", strip=True)
-            text = f"{title} — {desc}".strip(" —") if desc and desc != link else title
+            desc, points, comments_cnt = _clean_rss_description(desc_html)
+            if desc and desc != link and desc.lower() != title.lower():
+                text = f"{title}\n\n{desc}" if title else desc
+            else:
+                text = title
             if not text:
                 continue
+            created_iso = datetime.now(timezone.utc).isoformat()
+            pub_raw = (item.findtext("pubDate") or "").strip()
+            if pub_raw:
+                try:
+                    dt = parsedate_to_datetime(pub_raw)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    created_iso = dt.astimezone(timezone.utc).isoformat()
+                except Exception:
+                    pass
             digest = hashlib.sha256((link or text).encode("utf-8")).hexdigest()[:12]
             results.append(
                 RawPost(
@@ -872,8 +908,12 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
                     author=default_author,
                     author_handle=default_author.lower().replace(" ", "_"),
                     url=link,
-                    text=text[:1200],
+                    created_at=created_iso,
+                    text=text[:1400],
                     external_urls=[link] if link else [],
+                    likes=points,
+                    replies=comments_cnt,
+                    views=max(points * 40, comments_cnt * 60) if (points or comments_cnt) else 0,
                 )
             )
         return results
@@ -956,7 +996,7 @@ async def fetch_reddit_posts_with_status(query: str, limit: int = 8) -> Tuple[Li
                     d = child.get("data", {})
                     title = html.unescape((d.get("title") or "").strip())
                     selftext = html.unescape((d.get("selftext") or "").strip())
-                    body = f"{title}. {selftext}".strip() if selftext else title
+                    body = f"{title}\n\n{selftext}".strip() if selftext else title
                     if not body:
                         continue
                     ext_url = d.get("url_overridden_by_dest") or d.get("url") or ""

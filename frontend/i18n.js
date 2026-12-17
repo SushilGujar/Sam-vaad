@@ -7,7 +7,7 @@ export const DEFAULT_LOCALE = 'en';
 export const SUPPORTED_UI_LOCALES = new Set(['en', 'es']);
 export const RTL_LOCALES = new Set(['ar', 'ur', 'fa', 'he']);
 
-const LOCALE_VERSION = '26';
+const LOCALE_VERSION = '29';
 const cache = new Map();
 
 let currentLocale = DEFAULT_LOCALE;
