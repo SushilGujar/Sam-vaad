@@ -111,6 +111,8 @@ class ProcessedPost(BaseModel):
     fact_tier: str
     fact_engine: str
     fact_summary: str
+    fact_grounded: bool = False
+    grounded_sources: List[Dict[str, str]] = Field(default_factory=list)
     claims: List[str] = Field(default_factory=list)
     fact_breakdown: FactBreakdown
     external_urls: List[str] = Field(default_factory=list)
@@ -121,6 +123,8 @@ class ProcessedPost(BaseModel):
     followed_author: bool = False
     endorsements: int = 0
     view_sessions: int = 0
+    topic: Optional[str] = None
+    notes_policy: Optional[str] = None
     community_notes: List[CommunityNote] = Field(default_factory=list)
     comments: List[PostComment] = Field(default_factory=list)
 
@@ -214,8 +218,16 @@ class ViewPostRequest(BaseModel):
 class ComposeRequest(BaseModel):
     author: str = "Samvad Member"
     author_handle: str = "@member"
+    headline: Optional[str] = None
+    topic: Optional[str] = None
     text: str
+    source_url: Optional[str] = None
+    quoted_text: Optional[str] = None
     image_url: Optional[str] = None
+    images: List[str] = Field(default_factory=list)
+    thread_parts: List[str] = Field(default_factory=list)
+    language: Optional[str] = None
+    notes_policy: Optional[str] = None
     target_language: str = "en"
 
 

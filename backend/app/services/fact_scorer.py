@@ -79,14 +79,22 @@ def _extract_claims(text: str) -> List[str]:
     return claims[:3]
 
 
-def _tier_for_score(score: int) -> str:
+def _tier_for_score(score: int, grounded: bool = False) -> str:
+    if grounded:
+        if score >= 80:
+            return "Grounded · Supported"
+        if score >= 62:
+            return "Grounded · Mostly Supported"
+        if score >= 42:
+            return "Grounded · Mixed"
+        return "Grounded · Disputed"
     if score >= 80:
-        return "Verified High"
+        return "Well-Cited"
     if score >= 62:
-        return "Mostly Factual"
+        return "Cited"
     if score >= 42:
-        return "Mixed / Unverified"
-    return "Low Credibility"
+        return "Unverified"
+    return "Unverified · Caution"
 
 
 def _domain_of(url: str) -> str:
@@ -107,43 +115,43 @@ def score_factuality_deterministic(
     Compute an interpretable 0-100 fact score from source reputation, primary citations,
     claim specificity, cross-source corroboration, and sensationalism penalties.
     """
-    # 1. Source credibility (0-30)
-    source_cred = 14
+    # 1. Source baseline (0-18) — popularity should not outweigh citations
+    source_cred = 10
     if post.author_verified:
-        source_cred += 7
+        source_cred += 4
     if post.author_followers >= 50_000:
-        source_cred += 5
-    elif post.author_followers >= 5_000:
         source_cred += 3
+    elif post.author_followers >= 5_000:
+        source_cred += 1
     if post.platform.value in {"rss", "mastodon", "bluesky"} and canonical_urls:
-        source_cred += 2
-    source_cred = min(30, source_cred)
+        source_cred += 1
+    source_cred = min(18, source_cred)
 
-    # 2. Primary citation & domain verification (0-30)
+    # 2. Primary citation & domain cues (0-45)
     citation_support = 6
     trusted_hits = []
     for u in canonical_urls:
         dom = _domain_of(u)
         if dom in HIGH_TRUST_DOMAINS or dom.endswith((".gov", ".edu", ".ac.uk", ".org", ".int")):
-            citation_support += 14
+            citation_support += 22
             trusted_hits.append(dom)
         elif dom and dom not in LOW_TRUST_DOMAINS:
-            citation_support += 6
+            citation_support += 10
     if DOI_RE.search(canonical_text):
         citation_support += 10
     if HEDGING_RE.search(canonical_text):
         citation_support += 6
-    citation_support = min(30, citation_support)
+    citation_support = min(45, citation_support)
 
-    # 3. Claim specificity & verifiable detail (0-25)
+    # 3. Claim specificity & verifiable detail (0-27)
     claim_specificity = 8
     if STAT_CLAIM_RE.search(canonical_text):
-        claim_specificity += 9
+        claim_specificity += 10
     if YEAR_DATE_RE.search(canonical_text):
         claim_specificity += 4
-    if len(canonical_text.split()) >= 20:
-        claim_specificity += 4
-    claim_specificity = min(25, claim_specificity)
+    if len(canonical_text.split()) >= 18:
+        claim_specificity += 5
+    claim_specificity = min(27, claim_specificity)
 
     # 4. Cross-platform corroboration bonus (0-15)
     corroboration_bonus = min(15, corroboration_count * 5)
@@ -185,7 +193,7 @@ def score_factuality_deterministic(
     if sensational_penalty >= 15:
         parts.append("sensationalist / unattributed claim pattern")
 
-    summary = f"{tier} ({score}/100): " + "; ".join(parts) + "."
+    summary = f"{tier} ({score}/100): " + "; ".join(parts) + " (citation heuristic; not live fact-checked)."
     breakdown = FactBreakdown(
         source_credibility=source_cred,
         citation_support=citation_support,
@@ -196,25 +204,54 @@ def score_factuality_deterministic(
     return score, tier, summary, claims, breakdown
 
 
+def _parse_json_object(raw_txt: str) -> Optional[Dict[str, object]]:
+    cleaned = (raw_txt or "").strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.I | re.S).strip()
+    try:
+        obj = json.loads(cleaned)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        m = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if not m:
+            return None
+        try:
+            obj = json.loads(m.group(0))
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            return None
+
+
 async def refine_fact_score_with_llm(
     text: str,
     base_score: int,
     base_claims: List[str],
     ai_config: Optional[AIConfig] = None,
-) -> Optional[Tuple[int, str, List[str], str]]:
+) -> Optional[Tuple[int, str, List[str], str, bool, List[Dict[str, str]]]]:
     """
-    Optionally refine fact score and explanation using Gemini, Grok (xAI), or OpenAI when API keys exist.
-    Returns (score, summary, claims, engine_name) or None on fallback.
+    Optionally verify claims against live web search (Gemini Google Search grounding)
+    or compute an explicitly labeled ungrounded estimate when only non-search LLMs are configured.
+    Returns (score, summary, claims, engine_name, grounded, grounded_sources) or None on fallback.
     """
     gemini_key = (ai_config.gemini_api_key if ai_config else None) or os.getenv("GEMINI_API_KEY")
     xai_key = (ai_config.xai_api_key if ai_config else None) or os.getenv("XAI_API_KEY")
     openai_key = (ai_config.openai_api_key if ai_config else None) or os.getenv("OPENAI_API_KEY")
 
-    prompt = (
-        "Assess the factual verifiability of this social post. Return strict JSON with keys: "
+    grounded_prompt = (
+        "Use Google Search to fact-check the verifiable claims in this social post against live web sources. "
+        'Reply ONLY with a valid JSON object containing: "score" (integer 0-100 reflecting how well live web evidence supports the claims), '
+        '"summary" (one concise sentence <= 25 words stating what web sources support or dispute), '
+        '"claims" (list of up to 3 short factual claims checked). '
+        f"Citation baseline: {base_score}. Post:\n{text[:1500]}"
+    )
+
+    ungrounded_prompt = (
+        "Assess the verifiability of this social post WITHOUT claiming live verification. Return strict JSON with keys: "
         '"score" (integer 0-100), "summary" (one concise sentence <= 25 words), '
         '"claims" (list of up to 3 short factual claims found). '
-        f"Heuristic baseline score: {base_score}. Post:\n{text[:1500]}"
+        f"Citation baseline: {base_score}. Post:\n{text[:1500]}"
     )
 
     if gemini_key:
@@ -224,19 +261,43 @@ async def refine_fact_score_with_llm(
                 f"gemini-2.5-flash:generateContent?key={gemini_key}"
             )
             payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+                "contents": [{"parts": [{"text": grounded_prompt}]}],
+                "tools": [{"google_search": {}}],
+                "generationConfig": {"temperature": 0.1},
             }
-            async with httpx.AsyncClient(timeout=8.0) as client:
+            async with httpx.AsyncClient(timeout=12.0) as client:
                 resp = await client.post(url, json=payload)
                 if resp.status_code == 200:
                     data = resp.json()
-                    raw_txt = data["candidates"][0]["content"]["parts"][0]["text"]
-                    parsed = json.loads(raw_txt)
-                    sc = max(0, min(100, int(parsed.get("score", base_score))))
-                    summary = str(parsed.get("summary", "")) or f"AI-verified ({sc}/100)."
-                    claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
-                    return sc, summary, claims, "gemini-2.5-flash"
+                    cand = (data.get("candidates") or [{}])[0]
+                    parts = (cand.get("content") or {}).get("parts") or []
+                    raw_txt = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict))
+                    parsed = _parse_json_object(raw_txt)
+                    chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+                    sources: List[Dict[str, str]] = []
+                    seen_urls: set[str] = set()
+                    for ch in chunks:
+                        web = ch.get("web") if isinstance(ch, dict) else None
+                        if isinstance(web, dict):
+                            u = str(web.get("uri") or "").strip()
+                            title = str(web.get("title") or "").strip() or _domain_of(u) or "Source"
+                            if u.startswith(("http://", "https://")) and u not in seen_urls:
+                                seen_urls.add(u)
+                                sources.append({"title": title[:120], "url": u})
+                                if len(sources) >= 4:
+                                    break
+                    if parsed:
+                        sc = max(0, min(100, int(parsed.get("score", base_score))))
+                        is_grounded = len(sources) > 0
+                        summary_raw = str(parsed.get("summary", "")).strip()
+                        if is_grounded:
+                            summary = summary_raw or f"Checked against {len(sources)} web source(s) ({sc}/100)."
+                            engine = "gemini-2.5-flash+search"
+                        else:
+                            summary = f"Ungrounded AI estimate ({sc}/100): {summary_raw}" if summary_raw else f"Ungrounded AI estimate ({sc}/100)."
+                            engine = "gemini-2.5-flash-ungrounded"
+                        claims = [str(c) for c in (parsed.get("claims") or base_claims)[:3]]
+                        return sc, summary, claims, engine, is_grounded, sources
         except Exception:
             pass
 
@@ -251,15 +312,16 @@ async def refine_fact_score_with_llm(
                 response_format={"type": "json_object"},
                 temperature=0.1,
                 messages=[
-                    {"role": "system", "content": "You are a strict fact-checking assistant returning JSON."},
-                    {"role": "user", "content": prompt},
+                    {"role": "system", "content": "You assess claim verifiability honestly without claiming live web verification. Return JSON."},
+                    {"role": "user", "content": ungrounded_prompt},
                 ],
             )
             parsed = json.loads(resp.choices[0].message.content or "{}")
             sc = max(0, min(100, int(parsed.get("score", base_score))))
-            summary = str(parsed.get("summary", "")) or f"AI-verified ({sc}/100)."
+            summary_raw = str(parsed.get("summary", "")).strip()
+            summary = f"Ungrounded AI estimate ({sc}/100): {summary_raw}" if summary_raw else f"Ungrounded AI estimate ({sc}/100)."
             claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
-            return sc, summary, claims, grok_model
+            return sc, summary, claims, f"{grok_model}-ungrounded", False, []
         except Exception:
             pass
 
@@ -273,20 +335,21 @@ async def refine_fact_score_with_llm(
                 response_format={"type": "json_object"},
                 temperature=0.1,
                 messages=[
-                    {"role": "system", "content": "You are a strict fact-checking assistant returning JSON."},
-                    {"role": "user", "content": prompt},
+                    {"role": "system", "content": "You assess claim verifiability honestly without claiming live web verification. Return JSON."},
+                    {"role": "user", "content": ungrounded_prompt},
                 ],
             )
             parsed = json.loads(resp.choices[0].message.content or "{}")
             sc = max(0, min(100, int(parsed.get("score", base_score))))
-            summary = str(parsed.get("summary", "")) or f"AI-verified ({sc}/100)."
+            summary_raw = str(parsed.get("summary", "")).strip()
+            summary = f"Ungrounded AI estimate ({sc}/100): {summary_raw}" if summary_raw else f"Ungrounded AI estimate ({sc}/100)."
             claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
-            return sc, summary, claims, "gpt-4o-mini"
+            return sc, summary, claims, "gpt-4o-mini-ungrounded", False, []
         except Exception:
             pass
 
     return None
 
 
-def finalize_tier(score: int) -> str:
-    return _tier_for_score(score)
+def finalize_tier(score: int, grounded: bool = False) -> str:
+    return _tier_for_score(score, grounded=grounded)

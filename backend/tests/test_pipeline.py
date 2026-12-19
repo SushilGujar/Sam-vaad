@@ -108,8 +108,8 @@ class TestVerityFeedPipeline(unittest.TestCase):
         s_rumor, tier_rumor, _, _, _ = score_factuality_deterministic(rumor, rumor.text, [], 0)
         self.assertGreaterEqual(s_cited, 75)
         self.assertLess(s_rumor, 45)
-        self.assertIn(tier_cited, ("Verified High", "Mostly Factual"))
-        self.assertIn(tier_rumor, ("Mixed / Unverified", "Low Credibility"))
+        self.assertIn(tier_cited, ("Well-Cited", "Cited"))
+        self.assertIn(tier_rumor, ("Unverified", "Unverified · Caution"))
 
     def test_language_detection_and_native_translation(self) -> None:
         self.assertEqual(detect_language("国立情報学研究所の最新研究によると、削減されました"), "ja")
@@ -468,6 +468,93 @@ class TestVerityFeedPipeline(unittest.TestCase):
                     os.environ.pop("SAMVAD_DB_PATH", None)
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev
+
+    def test_compose_rich_creator_options_thread_topic_quote_and_media(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "test_samvad.db")
+            try:
+                client = TestClient(app)
+                tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+                resp = client.post(
+                    "/api/posts/compose",
+                    json={
+                        "author": "Editorial Desk",
+                        "author_handle": "editorialdesk",
+                        "headline": "Grid-Scale Sodium Batteries Pass 2,500 Cycle Audit",
+                        "topic": "#Energy",
+                        "text": "Independent laboratory telemetry confirms 91.4% capacity retention at 0C across 2,500 full discharge cycles.",
+                        "source_url": "https://nature.com/articles/sodium-grid-2026",
+                        "quoted_text": "Thermal runaway thresholds exceeded lithium-iron-phosphate baselines by 42 degrees Celsius.",
+                        "images": [tiny_png, "https://images.example.org/cell-chart.png"],
+                        "thread_parts": [
+                            "Part 2: Manufacturing cost per kWh fell 27% once cathode supply chains moved off cobalt and nickel.",
+                            "Part 3: Utility-scale pilot deployments are scheduled for Q4 across three regional grids.",
+                        ],
+                        "notes_policy": "sources_only",
+                        "language": "en",
+                        "target_language": "en",
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                self.assertTrue(body["created"])
+                self.assertEqual(body["topic"], "Energy")
+                self.assertEqual(body["thread_count"], 2)
+                self.assertGreaterEqual(body["fact_score"], 60)
+
+                feed = client.post(
+                    "/api/feed/process",
+                    json={"target_language": "en", "include_demo": False, "include_live": False},
+                )
+                self.assertEqual(feed.status_code, 200)
+                matched = next((p for p in feed.json()["original_posts"] if p["id"] == body["post_id"]), None)
+                self.assertIsNotNone(matched)
+                self.assertEqual(matched["author_handle"], "@editorialdesk")
+                self.assertEqual(matched["topic"], "Energy")
+                self.assertEqual(matched["notes_policy"], "sources_only")
+                self.assertIn("Grid-Scale Sodium Batteries", matched["original_text"])
+                self.assertIn("Thermal runaway thresholds", matched["quoted_text"])
+                self.assertEqual(len(matched["media"]), 2)
+                self.assertEqual(len(matched["comments"]), 2)
+                self.assertIn("https://nature.com/articles/sodium-grid-2026", matched["external_urls"])
+                # Never fabricate fake views or claim live grounding when deterministic heuristic ran
+                self.assertEqual(matched["engagement"]["views"], 0)
+                self.assertFalse(matched["fact_grounded"])
+                self.assertEqual(matched["grounded_sources"], [])
+            finally:
+                if prev is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev
+
+    def test_no_fake_views_synthesized_in_pipeline(self) -> None:
+        raw = RawPost(
+            id="honest-1",
+            platform=Platform.BLUESKY,
+            author="Real Author",
+            author_handle="@real.bsky.social",
+            author_followers=50_000,
+            likes=400,
+            reposts=90,
+            views=0,
+            text="Published a detailed benchmark of SQLite WAL mode concurrency across 32 threads at https://sqlite.org/wal.html",
+            external_urls=["https://sqlite.org/wal.html"],
+        )
+        res = asyncio.run(
+            process_feed(
+                FeedRequest(
+                    target_language="en",
+                    include_demo=False,
+                    include_live=False,
+                    custom_posts=[raw],
+                    min_fact_score=0,
+                )
+            )
+        )
+        self.assertEqual(len(res.original_posts), 1)
+        self.assertEqual(res.original_posts[0].engagement["views"], 0)
+        self.assertFalse(res.original_posts[0].fact_grounded)
 
 
 if __name__ == "__main__":

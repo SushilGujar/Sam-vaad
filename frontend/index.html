@@ -4,19 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  <title>Samvad — Original Signal Social Feed</title>
+  <title>Samvad — Original Social Feed</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=49">
-  <script type="module" src="/assets/app-native.js?v=49"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=53">
+  <script type="module" src="/assets/app-native.js?v=53"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
 
   <header class="top-bar">
     <div class="top-bar__inner">
-      <button type="button" id="feed-live-toggle" class="brand brand--live is-live" aria-pressed="true" aria-label="Samvad live stream active — click to pause" title="Live stream active — click to pause">
+      <button type="button" id="feed-live-toggle" class="brand brand--live is-live" aria-label="Samvad — go home and refresh" title="Home &amp; refresh">
         <span class="brand__mark" aria-hidden="true">◈</span>
         <span class="brand__name">Samvad</span>
       </button>
@@ -117,7 +117,7 @@
   </main>
 
   <footer class="site-footer">
-    <p>Samvad · Original signal only · Anti-bot trending · Built-in fact score &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> navigate · <code>f</code> full screen</p>
+    <p>Samvad · Original posts · Anti-bot trending · Source cues &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> navigate · <code>f</code> full screen</p>
   </footer>
 
   <nav class="feed-nav-dock" aria-label="Quick post navigation">
@@ -134,38 +134,239 @@
     </button>
   </nav>
 
-  <!-- Compose Original Post Modal -->
-  <dialog id="compose-dialog" closedby="any" aria-labelledby="compose-title">
-    <div class="dialog-header">
-      <h1 id="compose-title">Publish Original Post</h1>
-      <button type="button" id="close-compose-btn" class="btn btn-icon" aria-label="Close composer">✕</button>
-    </div>
-    <p class="dialog-desc">
-      Samvad checks your post for originality (no duplicates/repost spam) and calculates a live Fact Score before publishing.
-    </p>
-    <form id="compose-form" class="dialog-form">
-      <div class="settings-row">
-        <div class="field">
-          <label for="compose-author">Display name</label>
-          <input id="compose-author" type="text" value="Samvad Member" maxlength="60">
+  <!-- Editorial Compose Original Post Modal -->
+  <dialog id="compose-dialog" class="compose-sheet" closedby="any" aria-labelledby="compose-title">
+    <form id="compose-form" class="compose-sheet__form" method="POST" aria-labelledby="compose-title">
+      <header class="compose-sheet__head">
+        <button type="button" id="cancel-compose-btn" class="compose-text-btn" data-i18n="compose.cancel">Cancel</button>
+        <h1 id="compose-title" class="compose-sheet__title">
+          <span class="compose-sheet__mark" aria-hidden="true">◈</span>
+          <span data-i18n="compose.title">New post</span>
+        </h1>
+        <div class="compose-sheet__head-right">
+          <button type="button" id="compose-draft-btn" class="flat-icon-btn flat-icon-btn--sm compose-draft-btn" popovertarget="compose-drafts-popover" aria-label="Saved draft" title="Draft">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <path d="M14 2v6h6"/>
+              <path d="M8 13h8M8 17h5"/>
+            </svg>
+            <span id="compose-draft-dot" class="compose-draft-dot" hidden aria-hidden="true"></span>
+          </button>
+          <button type="button" id="close-compose-btn" class="visually-hidden" aria-label="Close composer">Close</button>
         </div>
-        <div class="field">
-          <label for="compose-handle">Handle</label>
-          <input id="compose-handle" type="text" value="@member" maxlength="40">
+      </header>
+
+      <div id="compose-drafts-popover" popover="auto" class="compose-popover compose-popover--drafts">
+        <div class="compose-popover__head">
+          <strong data-i18n="compose.draftTitle">Draft</strong>
+          <span id="compose-draft-status" class="compose-popover__meta">Auto-saved locally</span>
+        </div>
+        <p id="compose-draft-preview" class="compose-draft-preview">No saved draft yet.</p>
+        <div class="compose-popover__actions">
+          <button type="button" id="compose-draft-save" class="compose-mini-btn">Save draft</button>
+          <button type="button" id="compose-draft-restore" class="compose-mini-btn" hidden>Restore</button>
+          <button type="button" id="compose-draft-discard" class="compose-mini-btn compose-mini-btn--danger" hidden>Clear</button>
         </div>
       </div>
-      <div class="field">
-        <label for="compose-text">Your original post (include a source URL for higher Fact Score)</label>
-        <textarea id="compose-text" rows="5" required maxlength="1400" placeholder="Share verified observations, data, or analysis with a primary source link..."></textarea>
+
+      <div class="compose-sheet__body" id="compose-dropzone">
+        <div class="compose-entry">
+          <div class="compose-rail" aria-hidden="true">
+            <div class="compose-avatar" id="compose-avatar">
+              <span id="compose-avatar-fallback">S</span>
+              <img id="compose-avatar-img" alt="" hidden>
+            </div>
+            <span class="compose-spine" id="compose-spine"></span>
+          </div>
+
+          <div class="compose-canvas">
+            <div class="compose-byline">
+              <button type="button" id="compose-identity-toggle" class="compose-identity-btn" aria-expanded="false" aria-controls="compose-identity-panel" title="Edit author name &amp; handle">
+                <strong id="compose-author-display">Samvad Member</strong>
+                <span id="compose-handle-display" class="compose-handle-display">@member</span>
+              </button>
+              <span class="compose-byline__sep" aria-hidden="true">›</span>
+              <div class="compose-topic-slot">
+                <button type="button" id="compose-topic-chip" class="compose-topic-pill" aria-expanded="false" aria-controls="compose-topic-editor">
+                  <span id="compose-topic-label">+ Topic</span>
+                </button>
+                <div id="compose-topic-editor" class="compose-topic-editor" hidden>
+                  <label for="compose-topic" class="visually-hidden">Topic</label>
+                  <input id="compose-topic" name="topic" type="text" list="compose-topic-suggestions" maxlength="36" placeholder="Topic (e.g. AI, Policy)…" autocomplete="off" enterkeyhint="done">
+                  <datalist id="compose-topic-suggestions">
+                    <option value="AI"></option>
+                    <option value="Science"></option>
+                    <option value="Policy"></option>
+                    <option value="Markets"></option>
+                    <option value="Climate"></option>
+                    <option value="Engineering"></option>
+                    <option value="Design"></option>
+                    <option value="Culture"></option>
+                    <option value="World"></option>
+                  </datalist>
+                  <button type="button" id="compose-topic-clear" class="compose-inline-x" aria-label="Clear topic">✕</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="compose-identity-panel" class="compose-identity-panel" hidden>
+              <div class="compose-identity-fields">
+                <div class="compose-mini-field">
+                  <label for="compose-author">Display name</label>
+                  <input id="compose-author" name="author" type="text" value="Samvad Member" maxlength="60" autocomplete="name">
+                </div>
+                <div class="compose-mini-field">
+                  <label for="compose-handle">Handle</label>
+                  <input id="compose-handle" name="author_handle" type="text" value="@member" maxlength="40" autocomplete="username" autocorrect="off" autocapitalize="none" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div id="compose-headline-wrap" class="compose-headline-wrap" hidden>
+              <label for="compose-headline" class="visually-hidden">Headline</label>
+              <input id="compose-headline" name="headline" type="text" class="compose-headline-input" maxlength="140" placeholder="Add an editorial headline…" enterkeyhint="next">
+              <button type="button" id="compose-headline-close" class="compose-inline-x" aria-label="Remove headline">✕</button>
+            </div>
+
+            <div class="compose-editor-wrap growable-textarea" data-replicated-value="">
+              <label for="compose-text" class="visually-hidden">Original post</label>
+              <textarea id="compose-text" name="text" rows="3" required maxlength="1400" placeholder="Share an original observation, analysis, or primary source…" data-i18n-placeholder="compose.placeholder"></textarea>
+            </div>
+
+            <!-- Optional inline drawers (hidden at rest until invoked) -->
+            <div id="compose-media-tray" class="compose-media-tray" hidden>
+              <div id="compose-media-grid" class="compose-media-grid"></div>
+              <div id="compose-image-url-row" class="compose-subbar" hidden>
+                <label for="compose-image" class="visually-hidden">Image URL</label>
+                <input id="compose-image" name="image_url" type="url" placeholder="Paste image URL (https://…)" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done">
+                <button type="button" id="compose-image-url-add" class="compose-mini-btn">Add</button>
+                <button type="button" id="compose-image-url-cancel" class="compose-inline-x" aria-label="Close image URL input">✕</button>
+              </div>
+              <div class="compose-media-tray__foot">
+                <span id="compose-media-count" class="compose-media-count">0 / 4 photos</span>
+                <div class="compose-media-tray__actions">
+                  <button type="button" id="compose-media-pick-more" class="compose-mini-btn">+ Upload</button>
+                  <button type="button" id="compose-media-url-toggle" class="compose-mini-btn">Image URL</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="compose-source-wrap" class="compose-subbar compose-subbar--source" hidden>
+              <svg class="compose-subbar__icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+              </svg>
+              <label for="compose-source" class="visually-hidden">Primary source URL</label>
+              <input id="compose-source" name="source_url" type="url" placeholder="Primary source URL (optional)…" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done">
+              <span id="compose-source-host" class="compose-source-host" hidden></span>
+              <button type="button" id="compose-source-close" class="compose-inline-x" aria-label="Remove source URL">✕</button>
+            </div>
+
+            <div id="compose-quote-wrap" class="compose-quote-box" hidden>
+              <label for="compose-quote" class="visually-hidden">Quoted excerpt</label>
+              <textarea id="compose-quote" name="quoted_text" rows="2" maxlength="500" placeholder="Cite a direct quote or excerpt you are responding to…"></textarea>
+              <button type="button" id="compose-quote-close" class="compose-inline-x" aria-label="Remove quote">✕</button>
+            </div>
+
+            <input id="compose-photo-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+
+            <!-- Curated 5-icon Creator Toolbar -->
+            <div class="compose-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Creator tools" aria-controls="compose-text">
+              <div class="compose-toolbar__group" role="group" aria-label="Attachments">
+                <button type="button" id="compose-tool-photo" class="compose-tool-btn" aria-label="Add photos (up to 4)" title="Add photos (upload or URL)">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="3"/>
+                    <circle cx="9" cy="10" r="1.5"/>
+                    <path d="m21 16-5-5-6 6-2-2-5 5"/>
+                  </svg>
+                  <span id="compose-tool-photo-badge" class="compose-tool-badge" hidden></span>
+                </button>
+                <button type="button" id="compose-tool-source" class="compose-tool-btn" aria-pressed="false" aria-label="Attach primary source link" title="Primary source URL">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+                  </svg>
+                </button>
+              </div>
+              <span class="compose-toolbar__sep" role="separator" aria-orientation="vertical"></span>
+              <div class="compose-toolbar__group" role="group" aria-label="Structure">
+                <button type="button" id="compose-tool-headline" class="compose-tool-btn" aria-pressed="false" aria-label="Add editorial headline" title="Editorial headline">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 6v12M19 6v12M5 12h14"/>
+                  </svg>
+                </button>
+                <button type="button" id="compose-tool-quote" class="compose-tool-btn" aria-pressed="false" aria-label="Add quote excerpt" title="Cite quote excerpt">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/>
+                    <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/>
+                  </svg>
+                </button>
+                <button type="button" id="compose-tool-thread" class="compose-tool-btn" aria-label="Add continuation note to thread" title="Add to thread">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 6h16M4 12h11M4 18h7"/>
+                    <path d="M18 14v6M15 17h6"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Thread continuation parts -->
+        <div id="compose-thread-list" class="compose-thread-list"></div>
+
+        <!-- Subtle "Add to thread" spine cue -->
+        <div id="compose-add-thread-row" class="compose-add-thread-row">
+          <div class="compose-rail compose-rail--mini" aria-hidden="true">
+            <div class="compose-avatar compose-avatar--mini" id="compose-avatar-mini">
+              <span id="compose-avatar-mini-fallback">S</span>
+              <img id="compose-avatar-mini-img" alt="" hidden>
+            </div>
+          </div>
+          <button type="button" id="compose-add-thread-btn" class="compose-add-thread-btn" data-i18n="compose.addThread">Add to thread</button>
+        </div>
       </div>
-      <div class="field">
-        <label for="compose-image">Optional image URL</label>
-        <input id="compose-image" type="url" placeholder="https://...">
-      </div>
+
       <div id="compose-feedback" class="compose-feedback" role="status" aria-live="polite"></div>
-      <div class="dialog-actions">
-        <button type="button" id="cancel-compose-btn" class="btn btn-secondary">Cancel</button>
-        <button type="submit" id="publish-post-btn" class="btn btn-primary">Publish Original</button>
+
+      <footer class="compose-sheet__foot">
+        <div class="compose-foot-left">
+          <button type="button" id="compose-options-btn" class="compose-options-trigger" popovertarget="compose-options-popover" title="Post options">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>
+            </svg>
+            <span data-i18n="compose.options">Options</span>
+          </button>
+
+          <span id="compose-signal-chip" class="compose-signal-chip" aria-live="polite" hidden>
+            <span class="compose-signal-dot" aria-hidden="true"></span>
+            <span id="compose-signal-text"></span>
+          </span>
+        </div>
+
+        <div class="compose-foot-right">
+          <span id="compose-char-count" class="compose-char-count" hidden aria-live="off">0 / 1400</span>
+          <button type="submit" id="publish-post-btn" class="compose-publish-btn" data-i18n="compose.publish">Publish</button>
+        </div>
+      </footer>
+
+      <div id="compose-options-popover" popover="auto" class="compose-popover compose-popover--options">
+        <div class="compose-opt-row">
+          <span class="compose-opt-label">Community Notes</span>
+          <div class="segmented-pills" role="radiogroup" aria-label="Community notes policy">
+            <label class="xai-choice-pill"><input type="radio" name="notes_policy" value="open" checked><span>Open</span></label>
+            <label class="xai-choice-pill"><input type="radio" name="notes_policy" value="sources_only"><span>Cited only</span></label>
+          </div>
+        </div>
+        <div class="compose-opt-row">
+          <label for="compose-language" class="compose-opt-label">Post language</label>
+          <select id="compose-language" name="language" class="compose-opt-select">
+            <option value="">Auto-detect</option>
+          </select>
+        </div>
+        <div class="compose-opt-row compose-opt-row--action">
+          <button type="button" id="compose-opt-edit-identity" class="compose-opt-link">Edit display name &amp; handle</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -285,7 +486,7 @@
                   <span>90 · Verified</span>
                 </div>
               </div>
-              <div class="strictness-pills" role="radiogroup" aria-label="Signal filter strictness">
+              <div class="strictness-pills" role="radiogroup" aria-label="Feed filter strictness">
                 <label class="xai-choice-pill"><input type="radio" name="strictness" value="relaxed"><span data-i18n="profile.strictnessRelaxed">Relaxed</span></label>
                 <label class="xai-choice-pill"><input type="radio" name="strictness" value="balanced" checked><span data-i18n="profile.strictnessBalanced">Balanced</span></label>
                 <label class="xai-choice-pill"><input type="radio" name="strictness" value="strict"><span data-i18n="profile.strictnessStrict">Strict</span></label>
@@ -310,7 +511,7 @@
             <div class="settings-block">
               <div class="settings-block__meta">
                 <h3 class="settings-block__title">Platforms</h3>
-                <p class="settings-block__desc">Choose which networks appear in your signal stream.</p>
+                <p class="settings-block__desc">Choose which networks appear in your feed.</p>
               </div>
               <div id="platform-toggles" class="platform-chips profile-platform-chips">
                 <label class="chip-toggle"><input type="checkbox" value="threads" checked><span>◉ Threads</span></label>

@@ -44,10 +44,10 @@ def init_db() -> None:
                 external_urls TEXT NOT NULL DEFAULT '[]',
                 media_type TEXT NOT NULL DEFAULT 'text',
                 metadata TEXT NOT NULL DEFAULT '{}',
-                likes INTEGER NOT NULL DEFAULT 1,
+                likes INTEGER NOT NULL DEFAULT 0,
                 reposts INTEGER NOT NULL DEFAULT 0,
                 replies INTEGER NOT NULL DEFAULT 0,
-                views INTEGER NOT NULL DEFAULT 120
+                views INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS bookmarks (
@@ -140,6 +140,20 @@ def init_db() -> None:
         )
 
 
+_SAFE_IMAGE_DATA_RE = re.compile(r"^data:image/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$", re.IGNORECASE)
+
+
+def _sanitize_compose_image(raw: str) -> Optional[str]:
+    clean = (raw or "").strip()
+    if not clean:
+        return None
+    if clean.lower().startswith(("http://", "https://")) and len(clean) <= 2048:
+        return clean
+    if _SAFE_IMAGE_DATA_RE.match(clean) and len(clean) <= 1_500_000:
+        return clean
+    return None
+
+
 def create_user_post(
     *,
     author: str,
@@ -147,17 +161,68 @@ def create_user_post(
     text: str,
     external_urls: Optional[List[str]] = None,
     image_url: Optional[str] = None,
+    images: Optional[List[str]] = None,
+    quoted_text: Optional[str] = None,
+    topic: Optional[str] = None,
+    thread_parts: Optional[List[str]] = None,
+    notes_policy: Optional[str] = None,
     language: Optional[str] = None,
 ) -> RawPost:
     init_db()
     post_id = f"samvad-{uuid.uuid4().hex[:10]}"
     now_iso = datetime.now(timezone.utc).isoformat()
+    clean_author = author.strip() or "Samvad Member"
+    clean_handle = author_handle.strip() or "@member"
+    if not clean_handle.startswith("@"):
+        clean_handle = f"@{clean_handle}"
     urls = external_urls or []
     metadata: Dict[str, Any] = {}
     media_type = "text"
+
+    media_items: List[Dict[str, Any]] = []
+    seen_imgs: set[str] = set()
+    raw_imgs = list(images or [])
     if image_url and image_url.strip():
+        raw_imgs.insert(0, image_url.strip())
+    for raw_img in raw_imgs:
+        safe_img = _sanitize_compose_image(raw_img)
+        if safe_img and safe_img not in seen_imgs:
+            seen_imgs.add(safe_img)
+            media_items.append({"type": "image", "url": safe_img, "alt": "Attached media"})
+            if len(media_items) >= 4:
+                break
+    if media_items:
         media_type = "image"
-        metadata = {"media": [{"type": "image", "url": image_url.strip(), "alt": "Attached media"}]}
+        metadata["media"] = media_items
+
+    clean_quote = (quoted_text or "").strip()[:500] or None
+    if clean_quote:
+        metadata["_quoted_text"] = clean_quote
+
+    clean_topic = (topic or "").strip().lstrip("#")[:36] or None
+    if clean_topic:
+        metadata["topic"] = clean_topic
+
+    clean_notes_policy = (notes_policy or "").strip().lower()
+    if clean_notes_policy in ("open", "sources_only"):
+        metadata["notes_policy"] = clean_notes_policy
+
+    comments: List[PostComment] = []
+    cleaned_parts = [p.strip()[:1000] for p in (thread_parts or []) if p and p.strip()][:6]
+    if cleaned_parts:
+        raw_comments: List[Dict[str, Any]] = []
+        for idx, part in enumerate(cleaned_parts, start=1):
+            c = PostComment(
+                id=f"{post_id}-t{idx}",
+                author=clean_author,
+                author_handle=clean_handle,
+                text=part,
+                created_at=now_iso,
+                likes=0,
+            )
+            comments.append(c)
+            raw_comments.append(c.model_dump())
+        metadata["_comments"] = raw_comments
 
     with _connect() as conn:
         conn.execute(
@@ -170,8 +235,8 @@ def create_user_post(
             (
                 post_id,
                 Platform.MANUAL.value,
-                author.strip() or "Samvad Member",
-                author_handle.strip() or "@member",
+                clean_author,
+                clean_handle,
                 text.strip(),
                 "",
                 now_iso,
@@ -179,28 +244,31 @@ def create_user_post(
                 json.dumps(urls),
                 media_type,
                 json.dumps(metadata),
-                1,
                 0,
                 0,
-                150,
+                len(comments),
+                0,
             ),
         )
 
     return RawPost(
         id=post_id,
         platform=Platform.MANUAL,
-        author=author.strip() or "Samvad Member",
-        author_handle=author_handle.strip() or "@member",
-        author_verified=True,
-        author_followers=1200,
+        author=clean_author,
+        author_handle=clean_handle,
+        author_verified=False,
+        author_followers=0,
         text=text.strip(),
         created_at=now_iso,
         language=language,
+        quoted_text=clean_quote,
         external_urls=urls,
         media_type=media_type,
         metadata=metadata,
-        likes=1,
-        views=150,
+        comments=comments,
+        likes=0,
+        replies=len(comments),
+        views=0,
     )
 
 
@@ -338,7 +406,7 @@ def ingest_synced_posts(posts: List[RawPost]) -> int:
                     int(p.likes or 0),
                     int(p.reposts or 0),
                     int(p.replies or 0),
-                    int(p.views or 120),
+                    int(p.views or 0),
                 ),
             )
             inserted_or_enriched += 1
@@ -370,8 +438,8 @@ def list_user_posts() -> List[RawPost]:
                 platform=plat,
                 author=r["author"],
                 author_handle=r["author_handle"],
-                author_verified=True,
-                author_followers=1200,
+                author_verified=False,
+                author_followers=0,
                 text=r["text"],
                 url=_normalize_post_url(plat, r["url"]),
                 created_at=r["created_at"],

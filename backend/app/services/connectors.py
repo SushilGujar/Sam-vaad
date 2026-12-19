@@ -913,7 +913,7 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
                     external_urls=[link] if link else [],
                     likes=points,
                     replies=comments_cnt,
-                    views=max(points * 40, comments_cnt * 60) if (points or comments_cnt) else 0,
+                    views=0,
                 )
             )
         return results
@@ -1031,7 +1031,7 @@ async def fetch_reddit_posts_with_status(query: str, limit: int = 8) -> Tuple[Li
                             external_urls=ext_urls,
                             likes=score,
                             replies=num_comments,
-                            views=max(score * 25, num_comments * 60),
+                            views=0,
                             media_type=reddit_media[0]["type"] if len(reddit_media) == 1 else ("mixed" if reddit_media else "text"),
                             metadata={"media": reddit_media} if reddit_media else {},
                         )

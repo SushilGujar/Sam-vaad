@@ -162,11 +162,31 @@ def _startup_init() -> None:
 
 @app.post("/api/posts/compose")
 async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
-    text = req.text.strip()
+    body_text = req.text.strip()
+    headline = (req.headline or "").strip()[:140]
+    text = f"{headline}\n\n{body_text}" if headline and not body_text.startswith(headline) else body_text
     if len(text) < 8:
         raise HTTPException(status_code=422, detail="Post is too short; share an original insight or source.")
 
-    urls = re.findall(r"https?://[^\s<>\"')]+", text)
+    urls: List[str] = []
+    source_url = (req.source_url or "").strip()
+    if source_url:
+        if not re.match(r"^https?://[^\s<>\"')]+$", source_url, re.IGNORECASE):
+            raise HTTPException(status_code=422, detail="Source URL must start with http:// or https://.")
+        urls.append(source_url)
+
+    thread_parts = [p.strip() for p in (req.thread_parts or []) if p and p.strip()][:6]
+    quoted_text = (req.quoted_text or "").strip()[:500] or None
+    topic = (req.topic or "").strip().lstrip("#")[:36] or None
+    notes_policy = (req.notes_policy or "").strip().lower() or None
+    language = (req.language or "").strip() or None
+
+    url_sources = [text] + ([quoted_text] if quoted_text else []) + thread_parts
+    for blob in url_sources:
+        for u in re.findall(r"https?://[^\s<>\"')]+", blob):
+            if u not in urls:
+                urls.append(u)
+
     # Create candidate post (not persisted yet until originality & signal checks pass)
     from app.schemas import Platform, RawPost
 
@@ -175,9 +195,10 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
         platform=Platform.MANUAL,
         author=req.author.strip() or "Samvad Member",
         author_handle=req.author_handle.strip() or "@member",
-        author_verified=True,
-        author_followers=1200,
+        author_verified=False,
+        author_followers=0,
         text=text,
+        quoted_text=quoted_text,
         external_urls=urls,
     )
     canon = canonicalize_text(text)
@@ -202,19 +223,30 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
         text=text,
         external_urls=urls,
         image_url=req.image_url,
+        images=req.images,
+        quoted_text=quoted_text,
+        topic=topic,
+        thread_parts=thread_parts,
+        notes_policy=notes_policy,
+        language=language,
     )
     fact_score, fact_tier, fact_summary, _, _ = score_factuality_deterministic(saved, canon, urls, 0)
-    translated, src_lang, is_tr, engine = await translate_text(canon, target_language=req.target_language)
+    translated, src_lang, is_tr, engine = await translate_text(
+        canon, target_language=req.target_language, source_language=language
+    )
     return {
         "created": True,
         "post_id": saved.id,
         "fact_score": fact_score,
         "fact_tier": fact_tier,
         "fact_summary": fact_summary,
+        "fact_grounded": False,
         "signal_score": noise.signal_score,
         "detected_language": src_lang,
         "translated_text": translated if is_tr else saved.text,
         "translation_engine": engine,
+        "topic": topic,
+        "thread_count": len(thread_parts),
     }
 
 

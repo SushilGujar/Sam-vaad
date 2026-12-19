@@ -389,7 +389,10 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
                 p
                 for p in ingested
                 if any(
-                    term in p.text.lower() or term in p.author.lower() or term in p.author_handle.lower()
+                    term in p.text.lower()
+                    or term in p.author.lower()
+                    or term in p.author_handle.lower()
+                    or term in str((p.metadata or {}).get("topic") or "").lower()
                     for term in q_terms
                 )
             ]
@@ -517,7 +520,9 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             canonical_urls=cl.canonical_urls,
             corroboration_count=corrob,
         )
-        fact_engine = "verity-heuristic-v1"
+        fact_engine = "citation-heuristic"
+        fact_grounded = False
+        grounded_sources: List[Dict[str, str]] = []
 
         llm_refined = await refine_fact_score_with_llm(
             text=cl.canonical_text,
@@ -526,8 +531,8 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             ai_config=req.ai_config,
         )
         if llm_refined is not None:
-            score, summary, claims, fact_engine = llm_refined
-            tier = finalize_tier(score)
+            score, summary, claims, fact_engine, fact_grounded, grounded_sources = llm_refined
+            tier = finalize_tier(score, grounded=fact_grounded)
 
         if score < req.min_fact_score:
             return None
@@ -597,6 +602,8 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             fact_tier=tier,
             fact_engine=fact_engine,
             fact_summary=summary,
+            fact_grounded=fact_grounded,
+            grounded_sources=grounded_sources,
             claims=claims,
             fact_breakdown=breakdown,
             external_urls=cl.canonical_urls,
@@ -604,7 +611,7 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
                 "likes": post.likes,
                 "reposts": post.reposts,
                 "replies": post.replies,
-                "views": post.views or max(post.likes * 8 + post.reposts * 18, post.author_followers),
+                "views": int(post.views or 0),
             },
             media_type=normalized_media_type,
             media=normalized_media,
@@ -612,6 +619,8 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             followed_author=(post.author_handle in followed_handles),
             endorsements=endorsements_map.get(post.id, 0),
             view_sessions=int(view_info.get("view_sessions", 0) or 0),
+            topic=(post.metadata.get("topic") or None) if isinstance(post.metadata, dict) else None,
+            notes_policy=(post.metadata.get("notes_policy") or None) if isinstance(post.metadata, dict) else None,
             community_notes=community_notes,
             comments=translated_comments,
         )
