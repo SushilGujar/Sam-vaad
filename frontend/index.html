@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
   <title>Samvad — Original Social Feed</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2314161b'/%3E%3Cpath d='M16 5.5 26.5 16 16 26.5 5.5 16Z' fill='none' stroke='%23e89b54' stroke-width='1.7' stroke-linejoin='round'/%3E%3Cpath d='M16 10 22 16 16 22 10 16Z' fill='%23e89b54'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=53">
-  <script type="module" src="/assets/app-native.js?v=53"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=58">
+  <script type="module" src="/assets/app-native.js?v=58"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -17,7 +18,13 @@
   <header class="top-bar">
     <div class="top-bar__inner">
       <button type="button" id="feed-live-toggle" class="brand brand--live is-live" aria-label="Samvad — go home and refresh" title="Home &amp; refresh">
-        <span class="brand__mark" aria-hidden="true">◈</span>
+        <span class="brand__mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <circle class="brand__pulse" cx="12" cy="12" r="10.2" stroke="currentColor" stroke-width="1.15"/>
+            <path class="brand__diamond" d="M12 2.2 21.8 12 12 21.8 2.2 12Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            <path class="brand__core" d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="currentColor"/>
+          </svg>
+        </span>
         <span class="brand__name">Samvad</span>
       </button>
 
@@ -140,7 +147,10 @@
       <header class="compose-sheet__head">
         <button type="button" id="cancel-compose-btn" class="compose-text-btn" data-i18n="compose.cancel">Cancel</button>
         <h1 id="compose-title" class="compose-sheet__title">
-          <span class="compose-sheet__mark" aria-hidden="true">◈</span>
+          <svg class="compose-sheet__mark" viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
+            <path d="M12 2.5 21.5 12 12 21.5 2.5 12Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>
+            <path d="M12 6.5 17.5 12 12 17.5 6.5 12Z" fill="currentColor"/>
+          </svg>
           <span data-i18n="compose.title">New post</span>
         </h1>
         <div class="compose-sheet__head-right">

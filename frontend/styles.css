@@ -197,24 +197,28 @@
     backdrop-filter: blur(14px) saturate(1.2);
     border-block-end: 1px solid var(--border);
     padding-block: 0.65rem;
-    padding-inline: 1rem;
+    padding-inline: 0;
   }
 
   .brand__name {
     font-family: var(--font-serif);
-    font-size: 1.28rem;
+    font-size: 1.3rem;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    line-height: 1;
+    letter-spacing: -0.025em;
+    color: currentColor;
+    transform: translateY(0.04em);
   }
 
   .top-bar__inner {
     max-inline-size: 72rem;
     margin-inline: auto;
+    padding-inline: 1rem;
     display: flex;
     flex-wrap: nowrap;
     align-items: center;
     justify-content: space-between;
-    gap: 0.75rem;
+    gap: 1rem;
     position: relative;
   }
   .top-bar__inner > .brand,
@@ -289,36 +293,57 @@
   .brand {
     display: inline-flex;
     align-items: center;
-    gap: 0.45rem;
+    gap: 0.6rem;
     border: 0;
     background: transparent;
-    padding: 0.15rem 0.25rem;
-    border-radius: 0.5rem;
+    padding: 0.32rem 0.6rem 0.32rem 0.45rem;
+    margin-inline-start: -0.45rem;
+    border-radius: 999px;
     cursor: pointer;
     flex-shrink: 0;
+    color: var(--text);
+    transition: background-color 0.16s ease, opacity 0.16s ease;
+  }
+  @media (hover: hover) {
+    .brand:hover {
+      background: color-mix(in oklab, var(--text) 5%, transparent);
+    }
+  }
+  .brand:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .brand__mark {
-    position: relative;
     display: inline-grid;
     place-items: center;
-    color: var(--muted);
-    font-size: 1.24rem;
-    line-height: 1;
-    transition: color 0.2s ease;
-  }
-  .brand--live.is-live .brand__mark {
+    inline-size: 22px;
+    block-size: 22px;
+    padding: 0;
+    border: 0;
+    background: transparent;
     color: var(--accent);
-    animation: samvadHeartbeat 2.4s ease-in-out infinite;
+    flex-shrink: 0;
   }
-  .brand--live.is-live .brand__mark::after {
-    content: "";
-    position: absolute;
-    inset: -0.22rem;
-    border-radius: 999px;
-    border: 1.5px solid color-mix(in oklab, var(--accent) 65%, transparent);
+  .brand__mark svg {
+    display: block;
+    inline-size: 22px;
+    block-size: 22px;
+    overflow: visible;
+  }
+  .brand__diamond {
+    opacity: 0.96;
+  }
+  .brand__core,
+  .brand__pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+  .brand--live.is-live .brand__core {
+    animation: samvadHeartbeat 2.6s ease-in-out infinite;
+  }
+  .brand--live.is-live .brand__pulse {
     opacity: 0;
-    pointer-events: none;
-    animation: samvadHeartbeatRing 2.4s ease-out infinite;
+    animation: samvadHeartbeatRing 2.6s ease-out infinite;
   }
   .brand--live:not(.is-live) .brand__name {
     opacity: 0.65;
@@ -327,17 +352,17 @@
     0%, 100% { transform: scale(1); }
     10% { transform: scale(1.16); }
     20% { transform: scale(1); }
-    30% { transform: scale(1.1); }
-    42% { transform: scale(1); }
+    30% { transform: scale(1.09); }
+    44% { transform: scale(1); }
   }
   @keyframes samvadHeartbeatRing {
-    0% { transform: scale(0.72); opacity: 0.7; }
-    45% { transform: scale(1.55); opacity: 0; }
-    100% { transform: scale(1.55); opacity: 0; }
+    0% { transform: scale(0.92); opacity: 0.44; }
+    52% { transform: scale(1.36); opacity: 0; }
+    100% { transform: scale(1.36); opacity: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .brand--live.is-live .brand__mark,
-    .brand--live.is-live .brand__mark::after {
+    .brand--live.is-live .brand__core,
+    .brand--live.is-live .brand__pulse {
       animation: none;
     }
   }
@@ -2548,27 +2573,6 @@
   }
 
   /* Continual live flow controls & entrance animation */
-  #feed-live-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.32rem;
-    min-block-size: 1.75rem;
-  }
-  .live-dot {
-    inline-size: 0.5rem;
-    block-size: 0.5rem;
-    border-radius: 50%;
-    background: var(--muted);
-  }
-  #feed-live-toggle.is-live {
-    color: var(--text);
-    border-color: color-mix(in oklab, #16a34a 35%, var(--border));
-    background: color-mix(in oklab, #16a34a 10%, transparent);
-  }
-  #feed-live-toggle.is-live .live-dot {
-    background: #16a34a;
-    animation: samvadLivePulse 2.2s ease-in-out infinite;
-  }
   .new-posts-pill {
     position: sticky;
     inset-block-start: 4.3rem;
@@ -2592,16 +2596,11 @@
     animation: samvadSlideIn 0.32s ease-out;
     border-color: color-mix(in oklab, var(--accent) 38%, var(--border));
   }
-  @keyframes samvadLivePulse {
-    0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(0.82); }
-  }
   @keyframes samvadSlideIn {
     from { opacity: 0; transform: translateY(-8px); }
     to { opacity: 1; transform: translateY(0); }
   }
   @media (prefers-reduced-motion: reduce) {
-    #feed-live-toggle.is-live .live-dot,
     .post-card--fresh {
       animation: none;
     }
@@ -3815,8 +3814,7 @@
   }
   .compose-sheet__mark {
     color: var(--accent);
-    font-size: 0.92rem;
-    line-height: 1;
+    flex-shrink: 0;
   }
   .compose-sheet__head-right {
     justify-self: end;
