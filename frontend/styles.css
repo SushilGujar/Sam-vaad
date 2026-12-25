@@ -4707,6 +4707,67 @@
     cursor: pointer;
   }
 
+  /* Auto-refresh pill & Global Content Sites settings */
+  .autorefresh-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.22rem 0.62rem;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--muted);
+    font-size: 0.76rem;
+    font-weight: 600;
+    line-height: 1.25;
+    white-space: nowrap;
+  }
+  .autorefresh-pill.is-live {
+    color: var(--text);
+    border-color: color-mix(in oklab, var(--good, #10b981) 42%, var(--border));
+    background: color-mix(in oklab, var(--good, #10b981) 10%, var(--surface));
+  }
+  .autorefresh-dot {
+    inline-size: 0.45rem;
+    block-size: 0.45rem;
+    border-radius: 50%;
+    background: var(--muted);
+    flex-shrink: 0;
+  }
+  .autorefresh-pill.is-live .autorefresh-dot {
+    background: var(--good, #10b981);
+    animation: autorefreshPulse 2.2s ease-in-out infinite;
+  }
+  .autorefresh-pill.is-syncing .autorefresh-dot {
+    background: var(--accent);
+    transform: scale(1.25);
+  }
+  @keyframes autorefreshPulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.42; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .autorefresh-pill.is-live .autorefresh-dot {
+      animation: none;
+    }
+  }
+  .compact-select {
+    inline-size: 100%;
+    max-inline-size: 16rem;
+    padding: 0.45rem 0.7rem;
+    border-radius: 0.65rem;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.84rem;
+  }
+  .global-sites-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-block-start: 0.25rem;
+  }
+
   @media (max-width: 600px) {
     dialog.compose-sheet {
       inline-size: 100vw;

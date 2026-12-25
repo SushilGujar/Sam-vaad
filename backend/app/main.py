@@ -42,7 +42,7 @@ from app.services.admin import (
     verify_admin_password,
     verify_session_token,
 )
-from app.services.connectors import get_curated_demo_posts
+from app.services.connectors import get_curated_demo_posts, get_global_content_sites
 from app.services.dedup import canonicalize_text, deduplicate_posts
 from app.services.fact_scorer import score_factuality_deterministic
 from app.services.noise_filter import evaluate_noise
@@ -515,6 +515,7 @@ async def api_connectors_status() -> Dict[str, object]:
     oauth = account_status()
     has_meta_token = bool(os.getenv("META_ACCESS_TOKEN"))
     has_x_token = bool(os.getenv("X_BEARER_TOKEN")) or bool(oauth.get("x", {}).get("connected"))
+    global_sites = get_global_content_sites()
     return {
         "public_base_url": os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
         "bluesky": {
@@ -530,7 +531,13 @@ async def api_connectors_status() -> Dict[str, object]:
             "oauth_configured": True,
         },
         "reddit": {"mode": "public-json+atom-fallback", "ready": True, "oauth_configured": True},
-        "rss": {"mode": "public-rss+atom", "ready": True, "oauth_configured": True},
+        "rss": {
+            "mode": "public-rss+atom",
+            "ready": True,
+            "oauth_configured": True,
+            "site_count": len(global_sites),
+        },
+        "global_sites": global_sites,
         "meta": {
             "mode": "oauth-or-token",
             "ready": has_meta_token or any(

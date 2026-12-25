@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=58">
-  <script type="module" src="/assets/app-native.js?v=58"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=60">
+  <script type="module" src="/assets/app-native.js?v=60"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -92,6 +92,10 @@
             </button>
           </div>
           <div class="feed-nav-meta">
+            <button type="button" id="feed-autorefresh-btn" class="subtle-nav-btn autorefresh-pill is-live" aria-pressed="true" title="Toggle automatic live refresh">
+              <span class="autorefresh-dot" aria-hidden="true"></span>
+              <span id="feed-autorefresh-label">Auto · 15s</span>
+            </button>
             <span id="feed-latency-pill" class="latency-pill" hidden></span>
             <button type="button" id="feed-clear-filter-btn" class="flat-icon-btn flat-icon-btn--sm" hidden aria-label="Clear active topic filter" title="Clear filter">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -520,6 +524,21 @@
 
             <div class="settings-block">
               <div class="settings-block__meta">
+                <h3 class="settings-block__title">Auto-Refresh</h3>
+                <p class="settings-block__desc">Automatically stream new posts in the background without reloading.</p>
+              </div>
+              <div class="autorefresh-setting-row">
+                <select id="auto-refresh-select" class="compact-select" aria-label="Auto-refresh interval">
+                  <option value="15">Every 15 seconds</option>
+                  <option value="30">Every 30 seconds</option>
+                  <option value="60">Every 60 seconds</option>
+                  <option value="0">Off (manual refresh)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="settings-block">
+              <div class="settings-block__meta">
                 <h3 class="settings-block__title">Platforms</h3>
                 <p class="settings-block__desc">Choose which networks appear in your feed.</p>
               </div>
@@ -534,6 +553,18 @@
                 <label class="chip-toggle"><input type="checkbox" value="rss" checked><span>≋ RSS</span></label>
                 <label class="chip-toggle"><input type="checkbox" value="manual" checked><span>✦ Samvad Posts</span></label>
               </div>
+            </div>
+
+            <div class="settings-block">
+              <div class="settings-block__meta">
+                <h3 class="settings-block__title">Global Content Sites <span id="global-sites-count" class="pill-count">20</span></h3>
+                <p class="settings-block__desc">Top world news, technology, science, and engineering publications pulled live.</p>
+                <div class="global-sites-actions">
+                  <button type="button" id="global-sites-all-btn" class="compose-opt-link">All</button>
+                  <button type="button" id="global-sites-none-btn" class="compose-opt-link">None</button>
+                </div>
+              </div>
+              <div id="global-site-toggles" class="platform-chips profile-platform-chips" aria-label="Global content site connectors"></div>
             </div>
           </section>
 

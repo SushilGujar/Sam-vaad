@@ -110,6 +110,9 @@ const DEFAULT_PREFS = {
   minFactScore: 0,
   includeDemo: true,
   includeLive: true,
+  autoRefresh: true,
+  autoRefreshSeconds: 15,
+  rssFeeds: null,
   platforms: ['threads', 'instagram', 'facebook', 'x', 'bluesky', 'mastodon', 'reddit', 'rss', 'manual'],
   profileImage: '',
 };
@@ -148,7 +151,7 @@ function saveConfig(cfg) {
   }
 }
 
-const LIVE_POLL_MS = 12000;
+const DEFAULT_AUTO_REFRESH_SECONDS = 15;
 
 function loadViewedSet(sessionId) {
   try {
@@ -181,6 +184,8 @@ const state = {
   viewedThisSession: loadViewedSet(initialSessionId),
   hiddenIds: new Set(),
   liveStream: true,
+  autoRefreshTimer: null,
+  globalSitesCatalog: [],
   renderedIds: new Set(),
   pendingPosts: [],
   lastFetchAt: 0,
@@ -878,7 +883,7 @@ function recencyBoost(post) {
 
 function getVisibleSortedPosts(posts, applyLens = true) {
   const q = String(state.searchQuery || '').toLowerCase();
-  return (posts || [])
+  const filtered = (posts || [])
     .filter((p) => !state.hiddenIds.has(p.id))
     .filter((p) => (!applyLens ? true : matchesLens(p, state.activeLens)))
     .filter((p) => {
@@ -888,14 +893,16 @@ function getVisibleSortedPosts(posts, applyLens = true) {
         .join(' ');
       const haystack = `${p.topic || ''} ${p.original_text || ''} ${p.translated_text || ''} ${p.author || ''} ${p.author_handle || ''} ${p.canonical_text || ''} ${p.quoted_text || ''} ${commentBlob}`;
       return haystack.toLowerCase().includes(q);
-    })
-    .sort((a, b) => {
-      if (a.platform === 'manual' && b.platform !== 'manual') return -1;
-      if (b.platform === 'manual' && a.platform !== 'manual') return 1;
-      const scoreB = b.fact_score * 0.65 + recencyBoost(b) + hotness(b) * 0.25;
-      const scoreA = a.fact_score * 0.65 + recencyBoost(a) + hotness(a) * 0.25;
-      return scoreB - scoreA;
     });
+  // Preserve the backend's per-platform normalized diversity & serendipity blend
+  // (keep user-published manual posts pinned at top without re-clumping other networks)
+  const manual = [];
+  const rest = [];
+  for (const p of filtered) {
+    if (p.platform === 'manual') manual.push(p);
+    else rest.push(p);
+  }
+  return [...manual, ...rest];
 }
 
 function hidePostForever(postId) {
@@ -1030,22 +1037,28 @@ async function loadFeed({ background = false } = {}) {
   if (latencyPill) {
     latencyPill.hidden = true;
   }
+  const autoRefreshBtn = document.getElementById('feed-autorefresh-btn');
+  autoRefreshBtn?.classList.add('is-syncing');
 
   try {
+    const bodyPayload = {
+      query: state.searchQuery || p.query || '',
+      platforms: p.platforms,
+      target_language: p.targetLanguage,
+      strictness: p.strictness,
+      min_fact_score: p.minFactScore,
+      include_demo: p.includeDemo,
+      include_live: p.includeLive,
+      ai_config: state.config,
+    };
+    if (Array.isArray(p.rssFeeds)) {
+      bodyPayload.rss_feeds = p.rssFeeds;
+    }
     const r = await fetch('/api/feed/process', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: ctrl.signal,
-      body: JSON.stringify({
-        query: state.searchQuery || p.query || '',
-        platforms: p.platforms,
-        target_language: p.targetLanguage,
-        strictness: p.strictness,
-        min_fact_score: p.minFactScore,
-        include_demo: p.includeDemo,
-        include_live: p.includeLive,
-        ai_config: state.config,
-      }),
+      body: JSON.stringify(bodyPayload),
     });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
@@ -1071,6 +1084,7 @@ async function loadFeed({ background = false } = {}) {
       el('div', { className: 'empty-state', textContent: `Could not load feed (${e.message}).` })
     );
   } finally {
+    autoRefreshBtn?.classList.remove('is-syncing');
     if (state.activeFeedCtrl === ctrl) state.activeFeedCtrl = null;
   }
 }
@@ -3008,6 +3022,9 @@ function setupOAuthButtons() {
       }
       const countEl = document.getElementById('connected-apps-count');
       if (countEl) countEl.textContent = `${connectedTotal} connected`;
+      if (Array.isArray(connectorCapabilities.global_sites)) {
+        renderGlobalSiteToggles(connectorCapabilities.global_sites);
+      }
     } catch {
       // Ignore offline status check failure
     }
@@ -3223,6 +3240,102 @@ function setupWizard() {
   selectTab(0);
 }
 
+function getAutoRefreshSeconds() {
+  const p = state.prefs || DEFAULT_PREFS;
+  if (p.autoRefresh === false) return 0;
+  const secs = Number(p.autoRefreshSeconds ?? DEFAULT_AUTO_REFRESH_SECONDS);
+  return Number.isFinite(secs) && secs > 0 ? secs : 0;
+}
+
+function syncAutoRefreshUI() {
+  const secs = getAutoRefreshSeconds();
+  const isLive = secs > 0;
+  state.liveStream = isLive;
+
+  const btn = document.getElementById('feed-autorefresh-btn');
+  const lbl = document.getElementById('feed-autorefresh-label');
+  const liveLogoBtn = document.getElementById('feed-live-toggle');
+  const select = document.getElementById('auto-refresh-select');
+
+  if (btn) {
+    btn.classList.toggle('is-live', isLive);
+    btn.setAttribute('aria-pressed', String(isLive));
+    btn.title = isLive
+      ? `Auto-refreshing every ${secs}s (click to pause)`
+      : 'Auto-refresh paused (click to resume)';
+  }
+  if (lbl) {
+    lbl.textContent = isLive ? `Auto · ${secs}s` : 'Auto · Off';
+  }
+  if (liveLogoBtn) {
+    liveLogoBtn.classList.toggle('is-live', isLive);
+  }
+  if (select) {
+    select.value = isLive ? String(secs) : '0';
+  }
+}
+
+function scheduleAutoRefresh() {
+  if (state.autoRefreshTimer) {
+    clearInterval(state.autoRefreshTimer);
+    state.autoRefreshTimer = null;
+  }
+  syncAutoRefreshUI();
+  const secs = getAutoRefreshSeconds();
+  if (secs > 0) {
+    state.autoRefreshTimer = setInterval(() => {
+      if (getAutoRefreshSeconds() > 0 && !document.hidden) {
+        loadFeed({ background: true });
+      }
+    }, secs * 1000);
+  }
+}
+
+function renderGlobalSiteToggles(sites) {
+  if (!Array.isArray(sites) || !sites.length) return;
+  state.globalSitesCatalog = sites;
+  const container = document.getElementById('global-site-toggles');
+  const countBadge = document.getElementById('global-sites-count');
+  if (!container) return;
+
+  const saved = Array.isArray(state.prefs.rssFeeds) ? new Set(state.prefs.rssFeeds) : null;
+  const updateCountBadge = () => {
+    if (!countBadge) return;
+    const checked = container.querySelectorAll('input:checked').length;
+    countBadge.textContent = checked === sites.length ? String(sites.length) : `${checked}/${sites.length}`;
+  };
+
+  container.replaceChildren(
+    ...sites.map((site) => {
+      const cb = el('input', {
+        type: 'checkbox',
+        value: site.url,
+        checked: saved ? saved.has(site.url) : true,
+      });
+      cb.addEventListener('change', updateCountBadge);
+      return el(
+        'label',
+        { className: 'chip-toggle', title: `${site.name} (${site.topic})` },
+        cb,
+        el('span', { textContent: site.name })
+      );
+    })
+  );
+  updateCountBadge();
+
+  if (!container.dataset.actionsBound) {
+    container.dataset.actionsBound = 'true';
+    document.getElementById('global-sites-all-btn')?.addEventListener('click', () => {
+      container.querySelectorAll('input[type="checkbox"]').forEach((cb) => (cb.checked = true));
+      updateCountBadge();
+    });
+    document.getElementById('global-sites-none-btn')?.addEventListener('click', () => {
+      container.querySelectorAll('input[type="checkbox"]').forEach((cb) => (cb.checked = false));
+      updateCountBadge();
+    });
+  }
+}
+
 function syncProfile() {
   const p = state.prefs;
   applyTheme(p.theme || 'system');
@@ -3237,6 +3350,10 @@ function syncProfile() {
   document.getElementById('include-live-chk').checked = p.includeLive;
   const selected = new Set(p.platforms);
   document.querySelectorAll('#platform-toggles input').forEach((x) => (x.checked = selected.has(x.value)));
+  if (state.globalSitesCatalog.length) {
+    renderGlobalSiteToggles(state.globalSitesCatalog);
+  }
+  syncAutoRefreshUI();
   for (const r of document.querySelectorAll('input[name="strictness"]')) r.checked = r.value === (p.strictness || 'balanced');
   for (const r of document.querySelectorAll('input[name="theme"]')) r.checked = r.value === (p.theme || 'system');
   for (const r of document.querySelectorAll('input[name="reading_font"]')) r.checked = r.value === (p.readingFont || 'sans');
@@ -3403,6 +3520,30 @@ function setupSubtleFeedNav() {
   });
 
   refreshBtn?.addEventListener('click', () => loadFeed());
+  liveToggleBtn?.addEventListener('click', () => {
+    window._activateFeedView?.('for-you', 'all');
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
+    loadFeed();
+  });
+  const autoRefreshBtn = document.getElementById('feed-autorefresh-btn');
+  autoRefreshBtn?.addEventListener('click', () => {
+    const currentlyActive = getAutoRefreshSeconds() > 0;
+    const nextSeconds = Number(state.prefs.autoRefreshSeconds || 15) > 0 ? Number(state.prefs.autoRefreshSeconds || 15) : 15;
+    savePrefs({
+      ...state.prefs,
+      autoRefresh: !currentlyActive,
+      autoRefreshSeconds: nextSeconds,
+    });
+    scheduleAutoRefresh();
+    const banner = document.getElementById('status-banner');
+    if (!currentlyActive) {
+      if (banner) banner.textContent = `Auto-refresh active (every ${nextSeconds}s)`;
+      loadFeed({ background: true });
+    } else if (banner) {
+      banner.textContent = 'Auto-refresh paused';
+    }
+  });
   newPostsPill?.addEventListener('click', () => flushPendingPosts(true));
 
   // Mobile pull-down-to-refresh gesture at top of feed
@@ -3628,6 +3769,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const chosenTheme = dialog.querySelector('input[name="theme"]:checked')?.value || 'system';
     const chosenFont = dialog.querySelector('input[name="reading_font"]:checked')?.value || 'sans';
     const chosenSize = dialog.querySelector('input[name="reading_size"]:checked')?.value || 'md';
+    const checkedSites = [...document.querySelectorAll('#global-site-toggles input:checked')].map((x) => x.value);
+    const totalSites = state.globalSitesCatalog.length;
+    const nextRssFeeds = totalSites > 0 && checkedSites.length < totalSites ? checkedSites : null;
+    const refreshVal = Number(document.getElementById('auto-refresh-select')?.value ?? 15);
+    const nextAutoRefresh = refreshVal > 0;
+    const nextAutoSeconds = nextAutoRefresh ? refreshVal : Number(state.prefs.autoRefreshSeconds || 15);
     savePrefs({
       ...state.prefs,
       theme: chosenTheme,
@@ -3637,22 +3784,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       minFactScore: Number(document.getElementById('min-fact-range').value),
       includeDemo: document.getElementById('include-demo-chk').checked,
       includeLive: document.getElementById('include-live-chk').checked,
+      autoRefresh: nextAutoRefresh,
+      autoRefreshSeconds: nextAutoSeconds,
+      rssFeeds: nextRssFeeds,
       platforms: [...document.querySelectorAll('#platform-toggles input:checked')].map((x) => x.value),
       profileImage: state.prefs.profileImage || '',
     });
     syncProfile();
+    scheduleAutoRefresh();
     dialog.close();
     loadFeed();
   });
 
+  scheduleAutoRefresh();
   loadFeed();
-  setInterval(() => {
-    if (state.liveStream && !document.hidden) {
-      loadFeed({ background: true });
-    }
-  }, LIVE_POLL_MS);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.liveStream && Date.now() - state.lastFetchAt > 8000) {
+    const secs = getAutoRefreshSeconds();
+    if (!document.hidden && secs > 0 && Date.now() - state.lastFetchAt > Math.max(6000, secs * 500)) {
       loadFeed({ background: true });
     }
   });

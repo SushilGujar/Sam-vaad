@@ -19,14 +19,17 @@ if str(BACKEND_DIR) not in sys.path:
 from app.main import app  # noqa: E402
 from app.schemas import AIConfig, Platform  # noqa: E402
 from app.services.connectors import (  # noqa: E402
+    _RSS_SITE_CACHE,
     _parse_xml_feed_items,
     fetch_bluesky_posts_with_status,
     fetch_facebook_posts_with_status,
     fetch_instagram_posts_with_status,
     fetch_mastodon_posts_with_status,
     fetch_reddit_posts_with_status,
+    fetch_rss_posts_with_status,
     fetch_threads_posts_with_status,
     fetch_x_posts_with_status,
+    get_global_content_sites,
 )
 from app.services.oauth import (  # noqa: E402
     _PENDING,
@@ -1132,6 +1135,112 @@ class TestConnectors(unittest.TestCase):
                     os.environ.pop("X_BEARER_TOKEN", None)
                 else:
                     os.environ["X_BEARER_TOKEN"] = prev_x
+
+    def test_global_content_sites_cover_at_least_15_and_fetch_concurrently(self) -> None:
+        sites = get_global_content_sites()
+        self.assertGreaterEqual(len(sites), 20)
+        names = {s["name"] for s in sites}
+        urls = {s["url"] for s in sites}
+        self.assertEqual(len(names), len(sites))
+        self.assertEqual(len(urls), len(sites))
+        self.assertIn("BBC World", names)
+        self.assertIn("TechCrunch", names)
+        self.assertIn("The Economist", names)
+        self.assertIn("NASA", names)
+
+        requested_urls: list[str] = []
+
+        async def fake_get(self, url, params=None, headers=None):
+            requested_urls.append(url)
+            slug = hashlib_slug(url)
+            xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+              <channel>
+                <item>
+                  <title>Global Dispatch {slug}</title>
+                  <link>https://example.org/story/{slug}</link>
+                  <description>Detailed original reporting from {slug}.</description>
+                  <media:content url="https://cdn.example.org/{slug}.jpg" medium="image" />
+                </item>
+              </channel>
+            </rss>"""
+            return _FakeResp(200, text=xml)
+
+        def hashlib_slug(val: str) -> str:
+            import hashlib
+            return hashlib.sha1(val.encode("utf-8")).hexdigest()[:8]
+
+        _RSS_SITE_CACHE.clear()
+        try:
+            with patch.object(httpx.AsyncClient, "get", fake_get):
+                posts, status = asyncio.run(fetch_rss_posts_with_status(limit=1))
+                self.assertEqual(status["status"], "ok")
+                self.assertEqual(status["site_count"], len(sites))
+                self.assertEqual(len(requested_urls), len(sites))
+                self.assertEqual(len(posts), len(sites))
+                self.assertEqual(posts[0].media_type, "image")
+                self.assertTrue(posts[0].metadata.get("media"))
+
+                # Immediate second pull hits the TTL cache for zero redundant HTTP calls
+                requested_urls.clear()
+                posts_cached, cached_status = asyncio.run(fetch_rss_posts_with_status(limit=1))
+                self.assertEqual(requested_urls, [])
+                self.assertEqual(cached_status["site_count"], len(sites))
+                self.assertEqual(len(posts_cached), len(sites))
+
+                # Explicit rss_feeds subset bypasses full catalog and respects chosen sites
+                subset_urls = [sites[0]["url"], sites[1]["url"]]
+                subset_posts, subset_status = asyncio.run(fetch_rss_posts_with_status(feed_urls=subset_urls, limit=1))
+                self.assertEqual(requested_urls, subset_urls)
+                self.assertEqual(subset_status["site_count"], 2)
+                self.assertEqual(len(subset_posts), 2)
+        finally:
+            _RSS_SITE_CACHE.clear()
+
+    def test_connectors_status_exposes_global_sites_and_pipeline_filters_rss_feeds(self) -> None:
+        client = TestClient(app)
+        resp = client.get("/api/connectors/status")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertIn("global_sites", payload)
+        self.assertGreaterEqual(len(payload["global_sites"]), 20)
+        self.assertEqual(payload["rss"]["site_count"], len(payload["global_sites"]))
+        for entry in payload["global_sites"]:
+            self.assertIn("url", entry)
+            self.assertIn("name", entry)
+            self.assertIn("topic", entry)
+
+        from app.schemas import FeedRequest  # noqa: E402
+        from app.services.pipeline import process_feed  # noqa: E402
+
+        seen_urls: list[str] = []
+
+        async def fake_rss_only(self, url, params=None, headers=None):
+            seen_urls.append(url)
+            xml = """<?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0"><channel><item>
+              <title>NASA Artemis telemetry update published today</title>
+              <link>https://www.nasa.gov/artemis-test</link>
+              <description>Clean direct agency engineering report without spam.</description>
+            </item></channel></rss>"""
+            return _FakeResp(200, text=xml)
+
+        target_url = "https://www.nasa.gov/rss/dyn/breaking_news.rss"
+        with patch.object(httpx.AsyncClient, "get", fake_rss_only):
+            feed_resp = asyncio.run(
+                process_feed(
+                    FeedRequest(
+                        include_demo=False,
+                        include_live=True,
+                        platforms=[Platform.RSS],
+                        rss_feeds=[target_url],
+                        min_fact_score=0,
+                    )
+                )
+            )
+        self.assertEqual(seen_urls, [target_url])
+        self.assertEqual(len(feed_resp.original_posts), 1)
+        self.assertEqual(feed_resp.original_posts[0].author, "NASA")
 
 
 if __name__ == "__main__":

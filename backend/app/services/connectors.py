@@ -5,6 +5,7 @@ import hashlib
 import html
 import os
 import re
+import time
 import uuid
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -523,6 +524,126 @@ def _append_comment_unique(post: RawPost, comment: Optional[PostComment]) -> Non
     post.comments.append(comment)
 
 
+BLUESKY_DISCOVERY_QUERIES: List[str] = [
+    "science OR space",
+    "design OR architecture",
+    "economy OR policy",
+    "history OR books",
+    "climate OR energy",
+    "engineering OR software",
+]
+MASTODON_DISCOVERY_TAGS: List[str] = [
+    "science",
+    "technology",
+    "worldnews",
+    "design",
+    "photography",
+    "climate",
+    "economics",
+    "books",
+]
+CURATED_RSS_BEATS: List[List[Tuple[str, str, str]]] = [
+    # Tech & Engineering
+    [
+        ("https://hnrss.org/frontpage", "Hacker News", "Tech"),
+        ("https://techcrunch.com/feed/", "TechCrunch", "Tech"),
+        ("https://feeds.arstechnica.com/arstechnica/index", "Ars Technica", "Tech"),
+        ("https://www.theverge.com/rss/index.xml", "The Verge", "Tech"),
+        ("https://www.wired.com/feed/rss", "Wired", "Tech"),
+    ],
+    # Science & Space
+    [
+        ("https://www.quantamagazine.org/feed/", "Quanta Magazine", "Science"),
+        ("https://www.nasa.gov/rss/dyn/breaking_news.rss", "NASA", "Space"),
+        ("https://www.sciencedaily.com/rss/all.xml", "ScienceDaily", "Science"),
+        ("https://spectrum.ieee.org/feeds/feed.rss", "IEEE Spectrum", "Engineering"),
+        ("https://www.technologyreview.com/feed/", "MIT Technology Review", "Science"),
+    ],
+    # World & Policy
+    [
+        ("https://feeds.bbci.co.uk/news/world/rss.xml", "BBC World", "World"),
+        ("https://rss.nytimes.com/services/xml/rss/nyt/World.xml", "The New York Times", "World"),
+        ("https://www.theguardian.com/world/rss", "The Guardian", "World"),
+        ("https://www.aljazeera.com/xml/rss/all.xml", "Al Jazeera", "World"),
+        ("https://feeds.npr.org/1001/rss.xml", "NPR", "World"),
+    ],
+    # Ideas, Markets & Developer Community
+    [
+        ("https://rss.dw.com/xml/rss-en-all", "Deutsche Welle", "World"),
+        ("https://www.economist.com/international/rss.xml", "The Economist", "Economics"),
+        ("https://aeon.co/feed.rss", "Aeon", "Ideas"),
+        ("https://lobste.rs/rss", "Lobsters", "Engineering"),
+        ("https://dev.to/feed", "DEV Community", "Engineering"),
+    ],
+]
+
+_RSS_SITE_CACHE: Dict[str, Tuple[float, List[RawPost]]] = {}
+_RSS_CACHE_TTL_SECONDS = 45.0
+
+
+def get_global_content_sites() -> List[Dict[str, str]]:
+    """Return all curated global content feeds available for live ingestion."""
+    sites: List[Dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for beat_feeds in CURATED_RSS_BEATS:
+        for url, label, topic in beat_feeds:
+            if url in seen_urls:
+                continue
+            seen_urls.add(url)
+            sites.append({"url": url, "name": label, "topic": topic})
+    return sites
+_DISCOVERY_ROTATION_IDX = 0
+
+
+def _next_rotation_step() -> int:
+    global _DISCOVERY_ROTATION_IDX
+    step = _DISCOVERY_ROTATION_IDX
+    _DISCOVERY_ROTATION_IDX += 1
+    return step
+
+
+def _select_rotating_rss_feeds() -> List[Tuple[str, str, str]]:
+    step = _next_rotation_step()
+    selected: List[Tuple[str, str, str]] = []
+    for beat_idx, beat_feeds in enumerate(CURATED_RSS_BEATS):
+        selected.append(beat_feeds[(step + beat_idx) % len(beat_feeds)])
+    return selected
+
+
+def _infer_rss_meta(feed_url: str) -> Tuple[str, Optional[str]]:
+    for beat_feeds in CURATED_RSS_BEATS:
+        for url, label, topic in beat_feeds:
+            if url == feed_url:
+                return label, topic
+    domain_map = (
+        ("arxiv.org", ("arXiv", "Science")),
+        ("hnrss.org", ("Hacker News", "Tech")),
+        ("techcrunch.com", ("TechCrunch", "Tech")),
+        ("arstechnica.com", ("Ars Technica", "Tech")),
+        ("theverge.com", ("The Verge", "Tech")),
+        ("wired.com", ("Wired", "Tech")),
+        ("quantamagazine", ("Quanta Magazine", "Science")),
+        ("nasa.gov", ("NASA", "Space")),
+        ("sciencedaily.com", ("ScienceDaily", "Science")),
+        ("spectrum.ieee.org", ("IEEE Spectrum", "Engineering")),
+        ("technologyreview.com", ("MIT Technology Review", "Science")),
+        ("bbc.", ("BBC World", "World")),
+        ("nytimes.com", ("The New York Times", "World")),
+        ("theguardian.com", ("The Guardian", "World")),
+        ("aljazeera.com", ("Al Jazeera", "World")),
+        ("npr.org", ("NPR", "World")),
+        ("dw.com", ("Deutsche Welle", "World")),
+        ("economist.com", ("The Economist", "Economics")),
+        ("aeon.co", ("Aeon", "Ideas")),
+        ("lobste.rs", ("Lobsters", "Engineering")),
+        ("dev.to", ("DEV Community", "Engineering")),
+    )
+    for token, meta in domain_map:
+        if token in feed_url:
+            return meta
+    return "RSS Wire", None
+
+
 async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
     q = query.strip()
     token = await ensure_fresh_access_token("bluesky")
@@ -561,19 +682,22 @@ async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[
                     if resp.status_code == 200:
                         _add_bsky(resp.json().get("posts", []), False)
                 else:
+                    hot_limit = max(3, int(limit * 0.65))
                     resp = await client.get(
                         "https://public.api.bsky.app/xrpc/app.bsky.feed.getFeed",
                         params={
                             "feed": "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot",
-                            "limit": limit,
+                            "limit": hot_limit,
                         },
                     )
                     if resp.status_code == 200:
                         _add_bsky(resp.json().get("feed", []), True)
+                    remaining_slots = max(2, limit - len(merged_entries))
                     if len(merged_entries) < limit:
+                        beat_query = BLUESKY_DISCOVERY_QUERIES[_next_rotation_step() % len(BLUESKY_DISCOVERY_QUERIES)]
                         search_resp = await client.get(
                             "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts",
-                            params={"q": "science OR technology OR ai", "limit": limit, "sort": "latest"},
+                            params={"q": beat_query, "limit": remaining_slots, "sort": "latest"},
                         )
                         if search_resp.status_code == 200:
                             resp = search_resp
@@ -758,25 +882,52 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
     q = query.strip()
     token_rec = get_token_record("mastodon")
     host = str(token_rec.get("instance") or "mastodon.social") if token_rec else "mastodon.social"
+    req_urls: List[str] = []
     if token_rec and not q:
-        url = f"https://{host}/api/v1/timelines/home"
+        req_urls = [f"https://{host}/api/v1/timelines/home"]
         req_headers = {
             "Accept": "application/json",
             "User-Agent": "Samvad/1.0",
             "Authorization": f"Bearer {token_rec['access_token']}",
         }
+    elif q:
+        tag = re.sub(r"[^a-zA-Z0-9]", "", q.split()[0]) or "technology"
+        req_urls = [f"https://mastodon.social/api/v1/timelines/tag/{tag}"]
+        req_headers = {"Accept": "application/json", "User-Agent": "Samvad/1.0"}
     else:
-        tag = re.sub(r"[^a-zA-Z0-9]", "", (q or "technology").split()[0]) or "technology"
-        url = f"https://mastodon.social/api/v1/timelines/tag/{tag}"
+        step = _next_rotation_step()
+        tag_a = MASTODON_DISCOVERY_TAGS[step % len(MASTODON_DISCOVERY_TAGS)]
+        tag_b = MASTODON_DISCOVERY_TAGS[(step + 3) % len(MASTODON_DISCOVERY_TAGS)]
+        req_urls = [
+            f"https://mastodon.social/api/v1/timelines/tag/{tag_a}",
+            f"https://mastodon.social/api/v1/timelines/tag/{tag_b}",
+        ]
         req_headers = {"Accept": "application/json", "User-Agent": "Samvad/1.0"}
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=req_headers) as client:
-            resp = await client.get(url, params={"limit": limit})
-            rows: List[Dict[str, Any]] = resp.json() if resp.status_code == 200 else []
+            per_url_limit = max(4, (limit + len(req_urls) - 1) // len(req_urls))
+            resps = await asyncio.gather(
+                *(client.get(u, params={"limit": per_url_limit}) for u in req_urls),
+                return_exceptions=True,
+            )
+            rows: List[Dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            resp = None
+            for r_obj in resps:
+                if isinstance(r_obj, Exception):
+                    continue
+                resp = r_obj
+                if r_obj.status_code == 200:
+                    for item_r in r_obj.json():
+                        rid = str(item_r.get("id") or "")
+                        if rid and rid in seen_ids:
+                            continue
+                        if rid:
+                            seen_ids.add(rid)
+                        rows.append(item_r)
             if token_rec and not q and len(rows) < limit:
                 pub_resp = await client.get(f"https://{host}/api/v1/timelines/public", params={"limit": limit})
                 if pub_resp.status_code == 200:
-                    seen_ids = {str(r.get("id") or "") for r in rows}
                     for r in pub_resp.json():
                         rid = str(r.get("id") or "")
                         if rid and rid in seen_ids:
@@ -785,8 +936,9 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                             seen_ids.add(rid)
                         rows.append(r)
                     resp = pub_resp
-            if not rows and resp.status_code != 200:
-                return [], {"status": "error", "detail": f"HTTP {resp.status_code}", "count": 0}
+            if not rows and (resp is None or resp.status_code != 200):
+                code = resp.status_code if resp is not None else "unknown"
+                return [], {"status": "error", "detail": f"HTTP {code}", "count": 0}
 
             posts_by_id: Dict[str, RawPost] = {}
             pending_replies: List[Tuple[str, PostComment]] = []
@@ -869,7 +1021,42 @@ def _clean_rss_description(raw_html: str) -> Tuple[str, int, int]:
     return text, points, comments
 
 
-def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: str, limit: int = 8) -> List[RawPost]:
+def _extract_rss_media(elem: ET.Element, alt: str = "") -> List[Dict[str, Any]]:
+    media: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    img_exts = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+    for child in elem.iter():
+        local_tag = child.tag.split("}")[-1].lower()
+        if local_tag not in {"content", "thumbnail", "enclosure"}:
+            continue
+        url = (child.attrib.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        mime = (child.attrib.get("type") or "").lower()
+        medium = (child.attrib.get("medium") or "").lower()
+        path_lower = url.split("?")[0].lower()
+        is_image = (
+            local_tag == "thumbnail"
+            or medium == "image"
+            or mime.startswith("image/")
+            or path_lower.endswith(img_exts)
+        )
+        if not is_image:
+            continue
+        seen.add(url)
+        media.append({"type": "image", "url": url, "alt": alt})
+        break
+    return media
+
+
+def _parse_xml_feed_items(
+    xml_text: str,
+    *,
+    platform: Platform,
+    default_author: str,
+    limit: int = 8,
+    topic: Optional[str] = None,
+) -> List[RawPost]:
     """Parse both RSS 2.0 (<item>) and Atom (<entry>) XML feeds cleanly."""
     from email.utils import parsedate_to_datetime
 
@@ -900,6 +1087,12 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
                     created_iso = dt.astimezone(timezone.utc).isoformat()
                 except Exception:
                     pass
+            rss_media = _extract_rss_media(item, alt=title)
+            meta: Dict[str, Any] = {}
+            if topic:
+                meta["topic"] = topic
+            if rss_media:
+                meta["media"] = rss_media
             digest = hashlib.sha256((link or text).encode("utf-8")).hexdigest()[:12]
             results.append(
                 RawPost(
@@ -914,6 +1107,8 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
                     likes=points,
                     replies=comments_cnt,
                     views=0,
+                    media_type="image" if rss_media else "text",
+                    metadata=meta,
                 )
             )
         return results
@@ -961,6 +1156,12 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
         if link and (platform != Platform.REDDIT or "reddit.com" not in link):
             if link not in ext_urls:
                 ext_urls.insert(0, link)
+        atom_media = _extract_rss_media(entry, alt=title)
+        atom_meta: Dict[str, Any] = {}
+        if topic:
+            atom_meta["topic"] = topic
+        if atom_media:
+            atom_meta["media"] = atom_media
         digest = hashlib.sha256((link or text).encode("utf-8")).hexdigest()[:12]
         results.append(
             RawPost(
@@ -972,6 +1173,8 @@ def _parse_xml_feed_items(xml_text: str, *, platform: Platform, default_author: 
                 created_at=created_at,
                 text=text[:1200],
                 external_urls=ext_urls,
+                media_type="image" if atom_media else "text",
+                metadata=atom_meta,
             )
         )
     return results
@@ -1061,29 +1264,69 @@ async def fetch_reddit_posts(query: str, limit: int = 8) -> List[RawPost]:
 
 async def fetch_rss_posts_with_status(
     feed_urls: Optional[List[str]] = None,
-    limit: int = 4,
+    limit: int = 2,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
-    urls = feed_urls or ["https://hnrss.org/frontpage"]
+    if feed_urls is not None and len(feed_urls) == 0:
+        return [], {"status": "ok", "count": 0, "sites": [], "site_count": 0, "detail": "no sites selected"}
+
+    use_cache = feed_urls is None
+    feed_specs: List[Tuple[str, str, Optional[str]]] = (
+        [(u, *_infer_rss_meta(u)) for u in feed_urls]
+        if feed_urls is not None
+        else [(s["url"], s["name"], s["topic"]) for s in get_global_content_sites()]
+    )
     results: List[RawPost] = []
     errors: List[str] = []
+    active_sites: List[str] = []
+    now = time.monotonic()
+    sem = asyncio.Semaphore(10)
+
     try:
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
-            for feed_url in urls:
-                try:
-                    resp = await client.get(feed_url)
-                    if resp.status_code == 200:
-                        source_label = "arXiv" if "arxiv.org" in feed_url else "Hacker News" if "hnrss.org" in feed_url else "RSS Wire"
-                        results.extend(
-                            _parse_xml_feed_items(resp.text, platform=Platform.RSS, default_author=source_label, limit=limit)
-                        )
-                    else:
-                        errors.append(f"{feed_url}: HTTP {resp.status_code}")
-                except Exception as exc:
-                    errors.append(f"{feed_url}: {exc}")
+        async with httpx.AsyncClient(
+            timeout=6.0,
+            follow_redirects=True,
+            headers={"User-Agent": "Samvad/1.0 (+https://sam-vaad.online)"},
+        ) as client:
+            async def _fetch_one(spec: Tuple[str, str, Optional[str]]) -> List[RawPost]:
+                f_url, label, topic = spec
+                if use_cache:
+                    cached = _RSS_SITE_CACHE.get(f_url)
+                    if cached and (now - cached[0]) < _RSS_CACHE_TTL_SECONDS:
+                        return list(cached[1][:limit])
+                async with sem:
+                    resp = await client.get(f_url)
+                if resp.status_code != 200:
+                    errors.append(f"{label}: HTTP {resp.status_code}")
+                    return []
+                parsed = _parse_xml_feed_items(
+                    resp.text,
+                    platform=Platform.RSS,
+                    default_author=label,
+                    limit=limit,
+                    topic=topic,
+                )
+                if use_cache:
+                    _RSS_SITE_CACHE[f_url] = (time.monotonic(), parsed)
+                return parsed
+
+            batches = await asyncio.gather(*(_fetch_one(spec) for spec in feed_specs), return_exceptions=True)
+            for spec, batch in zip(feed_specs, batches):
+                if isinstance(batch, Exception):
+                    errors.append(f"{spec[1]}: {batch}")
+                elif isinstance(batch, list):
+                    if batch:
+                        active_sites.append(spec[1])
+                    results.extend(batch)
         status = "ok" if results or not errors else "error"
-        return results, {"status": status, "count": len(results), "detail": "; ".join(errors) if errors else "ok"}
+        return results, {
+            "status": status,
+            "count": len(results),
+            "sites": active_sites,
+            "site_count": len(active_sites),
+            "detail": "; ".join(errors) if errors else "ok",
+        }
     except Exception as exc:
-        return [], {"status": "error", "detail": str(exc), "count": 0}
+        return [], {"status": "error", "detail": str(exc), "count": 0, "sites": [], "site_count": 0}
 
 
 async def fetch_rss_posts(feed_url: str = "https://hnrss.org/frontpage", limit: int = 6) -> List[RawPost]:

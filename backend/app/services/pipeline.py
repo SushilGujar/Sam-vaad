@@ -20,6 +20,7 @@ from app.schemas import (
     SuppressedItem,
     TrendingTopic,
 )
+from app.services.blender import blend_feed_posts, build_taste_profile
 from app.services.oauth import account_status
 from app.services.store import (
     list_bookmarks,
@@ -362,7 +363,7 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
         if Platform.REDDIT in allowed_platforms and req.include_live:
             named_tasks.append(("reddit", fetch_reddit_posts_with_status(req.query)))
         if Platform.RSS in allowed_platforms and req.include_live:
-            named_tasks.append(("rss", fetch_rss_posts_with_status()))
+            named_tasks.append(("rss", fetch_rss_posts_with_status(feed_urls=req.rss_feeds)))
         if Platform.THREADS in allowed_platforms and (req.include_live or _is_conn("threads")):
             named_tasks.append(("threads", fetch_threads_posts_with_status(req.ai_config)))
         if Platform.FACEBOOK in allowed_platforms and (req.include_live or _is_conn("facebook")):
@@ -734,22 +735,20 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
                 )
             )
 
-    # Spread posts so the same author/source doesn't appear back-to-back when other sources exist
-    spread_posts: List[ProcessedPost] = []
-    pool = list(throttled_posts)
-    last_src = ""
-    while pool:
-        pick_idx = 0
-        if last_src:
-            for idx, cand in enumerate(pool):
-                if _source_key(cand) != last_src:
-                    pick_idx = idx
-                    break
-        chosen = pool.pop(pick_idx)
-        spread_posts.append(chosen)
-        last_src = _source_key(chosen)
-
-    original_posts = spread_posts
+    # Step 7: Per-platform normalized diversity & serendipity blend (MMR across platform, author, domain, topic, format)
+    taste_profile = build_taste_profile(
+        original_posts,
+        bookmarked_ids=bookmarked_ids,
+        endorsements_map=endorsements_map,
+        followed_handles=followed_handles,
+        hidden_ids=hidden_ids,
+    )
+    original_posts = blend_feed_posts(
+        throttled_posts,
+        now_dt=now_dt,
+        taste=taste_profile,
+        serendipity_every=4,
+    )
 
     # Anti-bot trending heatmaps extracted solely from deduplicated, non-noise originals:
     # 1. Subject & news (special names, proper nouns, uncommon words)

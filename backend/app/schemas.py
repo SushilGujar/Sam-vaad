@@ -194,6 +194,7 @@ class FeedRequest(BaseModel):
     min_fact_score: int = 0
     include_live: bool = False
     include_demo: bool = True
+    rss_feeds: Optional[List[str]] = None
     custom_posts: List[RawPost] = Field(default_factory=list)
     raw_paste_text: Optional[str] = None
     ai_config: Optional[AIConfig] = None

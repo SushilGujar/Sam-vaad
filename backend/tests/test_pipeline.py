@@ -529,32 +529,41 @@ class TestVerityFeedPipeline(unittest.TestCase):
                     os.environ["SAMVAD_DB_PATH"] = prev
 
     def test_no_fake_views_synthesized_in_pipeline(self) -> None:
-        raw = RawPost(
-            id="honest-1",
-            platform=Platform.BLUESKY,
-            author="Real Author",
-            author_handle="@real.bsky.social",
-            author_followers=50_000,
-            likes=400,
-            reposts=90,
-            views=0,
-            text="Published a detailed benchmark of SQLite WAL mode concurrency across 32 threads at https://sqlite.org/wal.html",
-            external_urls=["https://sqlite.org/wal.html"],
-        )
-        res = asyncio.run(
-            process_feed(
-                FeedRequest(
-                    target_language="en",
-                    include_demo=False,
-                    include_live=False,
-                    custom_posts=[raw],
-                    min_fact_score=0,
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "test_samvad.db")
+            try:
+                raw = RawPost(
+                    id="honest-1",
+                    platform=Platform.BLUESKY,
+                    author="Real Author",
+                    author_handle="@real.bsky.social",
+                    author_followers=50_000,
+                    likes=400,
+                    reposts=90,
+                    views=0,
+                    text="Published a detailed benchmark of SQLite WAL mode concurrency across 32 threads at https://sqlite.org/wal.html",
+                    external_urls=["https://sqlite.org/wal.html"],
                 )
-            )
-        )
-        self.assertEqual(len(res.original_posts), 1)
-        self.assertEqual(res.original_posts[0].engagement["views"], 0)
-        self.assertFalse(res.original_posts[0].fact_grounded)
+                res = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            target_language="en",
+                            include_demo=False,
+                            include_live=False,
+                            custom_posts=[raw],
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                self.assertEqual(len(res.original_posts), 1)
+                self.assertEqual(res.original_posts[0].engagement["views"], 0)
+                self.assertFalse(res.original_posts[0].fact_grounded)
+            finally:
+                if prev is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev
 
 
 if __name__ == "__main__":
