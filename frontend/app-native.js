@@ -1734,7 +1734,6 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       'data-search-by': post.author,
     }, [svgIcon('search')]);
 
-    let originalToggleBtn = null;
     const toggleOriginalView = () => {
       showingOriginal = !showingOriginal;
       const nextBody = renderLinks(showingOriginal ? post.original_text : post.translated_text, hasLinkPreview);
@@ -1744,12 +1743,6 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       const nextLbl = showingOriginal
         ? t('card.actionTranslated', { lang: post.target_language || '' })
         : t('card.actionOriginal', { lang: post.detected_language || '' });
-      if (originalToggleBtn) {
-        originalToggleBtn.classList.toggle('is-on', showingOriginal);
-        originalToggleBtn.setAttribute('aria-pressed', String(showingOriginal));
-        originalToggleBtn.setAttribute('aria-label', nextLbl);
-        originalToggleBtn.setAttribute('title', nextLbl);
-      }
       if (originalHeaderBtn) {
         originalHeaderBtn.classList.toggle('is-on', showingOriginal);
         originalHeaderBtn.setAttribute('aria-pressed', String(showingOriginal));
@@ -1760,41 +1753,8 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     if (originalHeaderBtn) {
       originalHeaderBtn.addEventListener('click', toggleOriginalView);
     }
-    if (hasOriginalDiff) {
-      const origLabel = t('card.actionOriginal', { lang: post.detected_language || '' });
-      originalToggleBtn = el('button', {
-        type: 'button',
-        className: 'icon-action-btn',
-        'aria-label': origLabel,
-        title: origLabel,
-        'aria-pressed': 'false',
-      }, [svgIcon('translate')]);
-      originalToggleBtn.addEventListener('click', toggleOriginalView);
-    }
-
-    const sourceLink = originalUrl
-      ? el('a', {
-          href: originalUrl,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          className: 'icon-action-btn',
-          'aria-label': t('card.actionSource'),
-          title: t('card.actionSource'),
-        }, [svgIcon('external')])
-      : null;
 
     const articleUrl = (post.external_urls || []).find((u) => isValidExternalUrl(u)) || originalUrl;
-    const readerBtn = articleUrl
-      ? el('button', {
-          type: 'button',
-          className: 'icon-action-btn',
-          'aria-label': 'Read full article in Samvad',
-          title: 'Read article here',
-        }, [svgIcon('book')])
-      : null;
-    if (readerBtn) {
-      readerBtn.addEventListener('click', () => openArticleReader(articleUrl, post));
-    }
 
     const actionsWrap = el('div', { className: 'post-footer-wrap' }, [
       el('div', { className: 'post-footer post-footer--icons' }, [
@@ -1802,11 +1762,8 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
           endorseBtn,
           bookmarkBtn,
           noteToggleBtn,
-          readerBtn,
           moreBtn,
-          originalToggleBtn,
         ]),
-        sourceLink,
       ]),
     ]);
 
@@ -1932,20 +1889,20 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     const hasRichLinkCard = Boolean(
       (post.media || []).some((m) => m.type === 'link' && (m.title || m.description || m.thumbnail))
     );
-    const bareExtUrl = !hasRichLinkCard
-      ? (post.external_urls || []).find((u) => isValidExternalUrl(u)) || ''
+    const distinctCitedUrl = !hasRichLinkCard
+      ? (post.external_urls || []).find((u) => isValidExternalUrl(u) && u !== originalUrl) || ''
       : '';
     const likesNum = Number(post.engagement?.likes || 0);
     const repliesNum = Number(post.engagement?.replies || 0);
     let sourceStrip = null;
-    if (bareExtUrl || articleUrl || likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
+    if (distinctCitedUrl || articleUrl || likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
       const stripChildren = [];
-      if (bareExtUrl) {
-        const host = new URL(bareExtUrl).hostname.replace(/^www\./i, '');
+      if (distinctCitedUrl) {
+        const host = new URL(distinctCitedUrl).hostname.replace(/^www\./i, '');
         stripChildren.push(
           el('a', {
             className: 'story-source-chip',
-            href: bareExtUrl,
+            href: distinctCitedUrl,
             target: '_blank',
             rel: 'noopener noreferrer',
             textContent: `↗ ${host}`,
