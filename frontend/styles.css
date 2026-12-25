@@ -1273,6 +1273,7 @@
   .platform-logo--mastodon { color: #6364ff; }
   .platform-logo--reddit { color: #ff4500; }
   .platform-logo--rss { color: #f97316; }
+  .platform-logo--tiktok { color: #fe2c55; }
   .platform-logo--manual { color: var(--accent); }
 
   .post-media {

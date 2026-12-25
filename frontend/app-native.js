@@ -8,7 +8,7 @@ import {
   resolveAndAddConnector,
   runConnectorInSandbox,
   saveCustomConnectors,
-} from './connector-sdk.js?v=1';
+} from './connector-sdk.js?v=2';
 
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
@@ -123,7 +123,7 @@ const DEFAULT_PREFS = {
   autoRefresh: true,
   autoRefreshSeconds: 15,
   rssFeeds: null,
-  platforms: ['threads', 'instagram', 'facebook', 'x', 'bluesky', 'mastodon', 'reddit', 'rss', 'manual'],
+  platforms: ['threads', 'instagram', 'facebook', 'x', 'bluesky', 'mastodon', 'reddit', 'rss', 'tiktok', 'manual'],
   profileImage: '',
 };
 
@@ -409,6 +409,7 @@ function platformLogo(platform) {
     mastodon: '≋',
     reddit: '●',
     rss: '≋',
+    tiktok: '♪',
     manual: '◈',
   };
   return el('span', {

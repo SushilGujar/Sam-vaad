@@ -1307,6 +1307,46 @@ class TestConnectors(unittest.TestCase):
             self.assertEqual(proxy_res.status_code, 200)
             self.assertIn("Indie Feed", proxy_res.json()["body"])
 
+        status_data = client.get("/api/connectors/status").json()
+        for key in ("reddit", "youtube", "substack", "podcast", "tiktok"):
+            self.assertIn(key, status_data)
+            self.assertTrue(status_data[key]["ready"])
+
+        # Verify synced TikTok post ingestion & pipeline processing
+        from app.schemas import FeedRequest, RawPost  # noqa: E402
+        from app.services.pipeline import process_feed  # noqa: E402
+        from app.services.store import ingest_synced_posts  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "tt_samvad.db")
+            try:
+                count = ingest_synced_posts([
+                    RawPost(
+                        id="tiktok-ext-745123",
+                        platform=Platform.TIKTOK,
+                        author="science_lab",
+                        author_handle="@science_lab",
+                        text="How superconductor levitation works in slow motion using liquid nitrogen.",
+                        url="https://www.tiktok.com/@science_lab/video/745123",
+                        likes=4200,
+                        replies=140,
+                        media_type="video_poster",
+                        metadata={"media": [{"type": "video_poster", "url": "https://www.tiktok.com/@science_lab/video/745123"}]},
+                    )
+                ])
+                self.assertEqual(count, 1)
+                feed_out = asyncio.run(
+                    process_feed(FeedRequest(include_demo=False, include_live=False, platforms=[Platform.TIKTOK], min_fact_score=0))
+                )
+                self.assertEqual(len(feed_out.original_posts), 1)
+                self.assertEqual(feed_out.original_posts[0].platform, Platform.TIKTOK)
+            finally:
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
 
 if __name__ == "__main__":
     unittest.main()

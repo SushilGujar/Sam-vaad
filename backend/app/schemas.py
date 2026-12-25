@@ -15,6 +15,7 @@ class Platform(str, Enum):
     MASTODON = "mastodon"
     REDDIT = "reddit"
     RSS = "rss"
+    TIKTOK = "tiktok"
     MANUAL = "manual"
 
 
@@ -198,6 +199,7 @@ class FeedRequest(BaseModel):
             Platform.MASTODON,
             Platform.REDDIT,
             Platform.RSS,
+            Platform.TIKTOK,
             Platform.MANUAL,
         ]
     )

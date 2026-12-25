@@ -599,6 +599,10 @@ async def api_connectors_status() -> Dict[str, object]:
             "oauth_configured": True,
             "site_count": len(global_sites),
         },
+        "youtube": {"mode": "sdk-atom+handle-resolver", "ready": True, "oauth_configured": True},
+        "substack": {"mode": "sdk-rss+slug-resolver", "ready": True, "oauth_configured": True},
+        "podcast": {"mode": "sdk-audio-rss+apple-lookup", "ready": True, "oauth_configured": True},
+        "tiktok": {"mode": "extension-sync+synced-feed", "ready": True, "oauth_configured": True},
         "global_sites": global_sites,
         "meta": {
             "mode": "oauth-or-token",

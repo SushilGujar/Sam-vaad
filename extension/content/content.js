@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const AUTO_SYNC_PLATFORMS = new Set(['x', 'facebook', 'instagram', 'threads']);
+  const AUTO_SYNC_PLATFORMS = new Set(['x', 'facebook', 'instagram', 'threads', 'tiktok']);
   const UI_CHROME_RE = /^(like|likes|comment|comments|reply|replies|repost|reposts|retweet|share|send|save|more|see more|see less|follow|following|sponsored|suggested for you|translated|view all \d+ comments|add a comment.*|\d+[.,]?\d*[kmb]?|\d+\s*[smhdw])$/i;
 
   const seenDecoratedSignatures = new Set();
@@ -24,6 +24,7 @@
     if (h.includes('bsky.app')) return 'bluesky';
     if (h.includes('reddit.com')) return 'reddit';
     if (h.includes('mastodon')) return 'mastodon';
+    if (h.includes('tiktok.com')) return 'tiktok';
     return 'manual';
   }
 
@@ -604,6 +605,61 @@
     };
   }
 
+  function extractTikTokPost(el) {
+    const vidLink = el.querySelector('a[href*="/video/"]');
+    const postUrl = vidLink ? cleanUrl(vidLink.href) : location.href;
+    const vidMatch = postUrl.match(/\/video\/(\d+)/);
+
+    let handle = '@tiktok';
+    let author = 'TikTok Creator';
+    const uniqueEl = el.querySelector('[data-e2e="video-author-uniqueid"], a[href^="/@"]');
+    if (uniqueEl) {
+      const rawHandle = (uniqueEl.getAttribute('href') || uniqueEl.textContent || '').trim();
+      const m = rawHandle.match(/@?([A-Za-z0-9._-]+)/);
+      if (m) {
+        handle = `@${m[1]}`;
+        author = m[1];
+      }
+    }
+
+    const descEl =
+      el.querySelector('[data-e2e="video-desc"], [data-e2e="new-desc-span"], [data-e2e="browse-video-desc"]') ||
+      el.querySelector('h1');
+    const text = (descEl ? getCleanTextWithoutInjected(descEl) : getCleanTextWithoutInjected(el)).slice(0, 1200);
+    if (text.length < 10) return null;
+
+    let poster = '';
+    const videoTag = el.querySelector('video[poster]');
+    if (videoTag?.poster) poster = videoTag.poster;
+    if (!poster) {
+      const imgs = extractImages(el, ['tiktokcdn.com', 'muscdn.com'], 140);
+      if (imgs.length) poster = imgs[0].url;
+    }
+
+    const media = postUrl.includes('/video/')
+      ? [{ type: 'video_poster', url: postUrl, thumbnail: poster || undefined, alt: text.slice(0, 120) }]
+      : (poster ? [{ type: 'image', url: poster, alt: text.slice(0, 120) }] : []);
+
+    const likes = parseCompactCount(el.querySelector('[data-e2e="like-count"]')?.textContent || '');
+    const replies = parseCompactCount(el.querySelector('[data-e2e="comment-count"]')?.textContent || '');
+    const id = vidMatch ? `tiktok-ext-${vidMatch[1]}` : `tiktok-ext-${stableHash(`${handle}|${text.slice(0, 160)}`)}`;
+
+    return {
+      id,
+      platform: 'tiktok',
+      author,
+      author_handle: handle,
+      text,
+      url: postUrl,
+      created_at: new Date().toISOString(),
+      external_urls: extractExternalUrls(el, 'tiktok.com'),
+      likes,
+      replies,
+      media_type: media.length ? media[0].type : 'text',
+      metadata: media.length ? { media, topic: 'TikTok' } : { topic: 'TikTok' },
+    };
+  }
+
   function extractGenericPost(el, platform) {
     const text = getCleanTextWithoutInjected(el).slice(0, 1200);
     if (text.length < 20) return null;
@@ -632,6 +688,12 @@
     if (platform === 'instagram') return Array.from(document.querySelectorAll('article'));
     if (platform === 'facebook') return Array.from(document.querySelectorAll('div[role="article"]'));
     if (platform === 'reddit') return Array.from(document.querySelectorAll('shreddit-post, article'));
+    if (platform === 'tiktok') {
+      const cards = Array.from(
+        document.querySelectorAll('div[data-e2e="recommend-list-item-container"], div[data-e2e="user-post-item"], article')
+      );
+      return cards.length ? cards : Array.from(document.querySelectorAll('div[role="article"]'));
+    }
     return Array.from(document.querySelectorAll('article, div[role="article"]'));
   }
 
@@ -640,6 +702,7 @@
     if (platform === 'threads') return extractThreadsPost(el);
     if (platform === 'instagram') return extractInstagramPost(el);
     if (platform === 'facebook') return extractFacebookPost(el);
+    if (platform === 'tiktok') return extractTikTokPost(el);
     return extractGenericPost(el, platform);
   }
 

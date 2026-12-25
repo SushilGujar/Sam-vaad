@@ -45,7 +45,9 @@
     "https://twitter.com/*",
     "https://bsky.app/*",
     "https://www.reddit.com/*",
-    "https://mastodon.social/*"
+    "https://mastodon.social/*",
+    "https://www.tiktok.com/*",
+    "https://tiktok.com/*"
   ],
   "content_scripts": [
     {
@@ -63,7 +65,9 @@
         "https://twitter.com/*",
         "https://bsky.app/*",
         "https://www.reddit.com/*",
-        "https://mastodon.social/*"
+        "https://mastodon.social/*",
+        "https://www.tiktok.com/*",
+        "https://tiktok.com/*"
       ],
       "js": ["content/content.js"],
       "css": ["content/content.css"],

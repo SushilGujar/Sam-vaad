@@ -6,6 +6,54 @@ const STORAGE_CUSTOM_CONNECTORS = 'samvad_custom_connectors';
 const SDK_CACHE_TTL_MS = 60_000;
 const _sdkResultCache = new Map();
 
+export const DEFAULT_SDK_STARTERS = [
+  {
+    id: 'starter-yt-3b1b',
+    name: '3Blue1Brown',
+    kind: 'youtube',
+    feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCYO_jab_esuFRV4b17AJtAw',
+    siteUrl: 'https://www.youtube.com/@3blue1brown',
+    topic: 'Science',
+    enabled: true,
+  },
+  {
+    id: 'starter-yt-veritasium',
+    name: 'Veritasium',
+    kind: 'youtube',
+    feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UCHnyfMqiRRG1u-2MsSQLbXA',
+    siteUrl: 'https://www.youtube.com/@veritasium',
+    topic: 'Science',
+    enabled: true,
+  },
+  {
+    id: 'starter-sub-pragmatic',
+    name: 'The Pragmatic Engineer',
+    kind: 'substack',
+    feedUrl: 'https://newsletter.pragmaticengineer.com/feed',
+    siteUrl: 'https://newsletter.pragmaticengineer.com',
+    topic: 'Engineering',
+    enabled: true,
+  },
+  {
+    id: 'starter-sub-oneusefulthing',
+    name: 'One Useful Thing',
+    kind: 'substack',
+    feedUrl: 'https://www.oneusefulthing.org/feed',
+    siteUrl: 'https://www.oneusefulthing.org',
+    topic: 'AI',
+    enabled: true,
+  },
+  {
+    id: 'starter-pod-changelog',
+    name: 'The Changelog',
+    kind: 'podcast',
+    feedUrl: 'https://changelog.com/podcast/feed',
+    siteUrl: 'https://changelog.com/podcast',
+    topic: 'Engineering',
+    enabled: true,
+  },
+];
+
 export const STARTER_CONNECTOR_CODE = `// Samvad Connector SDK v1
 // Available helpers on ctx:
 //   ctx.config                -> { name, feedUrl, topic, kind }
@@ -347,10 +395,16 @@ export async function runConnectorInSandbox(connector, timeoutMs = 8000) {
 
 export function loadCustomConnectors() {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_CUSTOM_CONNECTORS) || '[]');
+    const rawStr = localStorage.getItem(STORAGE_CUSTOM_CONNECTORS);
+    if (rawStr === null) {
+      const seeded = DEFAULT_SDK_STARTERS.map((s) => createConnectorRecord(s));
+      saveCustomConnectors(seeded);
+      return seeded;
+    }
+    const raw = JSON.parse(rawStr || '[]');
     return Array.isArray(raw) ? raw : [];
   } catch {
-    return [];
+    return DEFAULT_SDK_STARTERS.map((s) => createConnectorRecord(s));
   }
 }
 
