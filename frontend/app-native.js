@@ -891,10 +891,63 @@ function factClass(score) {
   return 'badge--fact-low';
 }
 
-function factIcon(score) {
-  if (score >= 75) return '✓';
-  if (score >= 50) return '◐';
-  return '⚠';
+function createFactGaugeSvg(score, isGrounded = false) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const clamped = Math.max(0, Math.min(100, Number(score || 0)));
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'fact-gauge-svg');
+  svg.setAttribute('aria-hidden', 'true');
+
+  // Outer precision border ring
+  const trackRing = document.createElementNS(NS, 'circle');
+  trackRing.setAttribute('cx', '12');
+  trackRing.setAttribute('cy', '12');
+  trackRing.setAttribute('r', '9.5');
+  trackRing.setAttribute('fill', 'none');
+  trackRing.setAttribute('stroke', 'currentColor');
+  trackRing.setAttribute('stroke-opacity', '0.26');
+  trackRing.setAttribute('stroke-width', '1.6');
+  svg.append(trackRing);
+
+  // Proportional radial pie slice filling clockwise from 12 o'clock
+  if (clamped > 0) {
+    const r = 4.35;
+    const circ = 2 * Math.PI * r;
+    const filled = (clamped / 100) * circ;
+    const pie = document.createElementNS(NS, 'circle');
+    pie.setAttribute('cx', '12');
+    pie.setAttribute('cy', '12');
+    pie.setAttribute('r', String(r));
+    pie.setAttribute('fill', 'none');
+    pie.setAttribute('stroke', 'currentColor');
+    pie.setAttribute('stroke-opacity', clamped >= 75 ? '0.9' : clamped >= 50 ? '0.84' : '0.8');
+    pie.setAttribute('stroke-width', '8.7');
+    pie.setAttribute('stroke-dasharray', `${filled.toFixed(2)} ${circ.toFixed(2)}`);
+    pie.setAttribute('transform', 'rotate(-90 12 12)');
+    svg.append(pie);
+  }
+
+  // Clean donut center cutout (+ inner check when live search-grounded)
+  const hub = document.createElementNS(NS, 'circle');
+  hub.setAttribute('cx', '12');
+  hub.setAttribute('cy', '12');
+  hub.setAttribute('r', isGrounded ? '4.4' : '2.35');
+  hub.setAttribute('class', 'fact-gauge-hub');
+  svg.append(hub);
+
+  if (isGrounded) {
+    const check = document.createElementNS(NS, 'path');
+    check.setAttribute('d', 'M9.7 12.1 11.3 13.7 14.4 10.4');
+    check.setAttribute('fill', 'none');
+    check.setAttribute('stroke', 'currentColor');
+    check.setAttribute('stroke-width', '1.75');
+    check.setAttribute('stroke-linecap', 'round');
+    check.setAttribute('stroke-linejoin', 'round');
+    svg.append(check);
+  }
+
+  return svg;
 }
 
 function recencyBoost(post) {
@@ -1460,15 +1513,16 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
 
     const isGrounded = Boolean(post.fact_grounded);
     const badgeTip = isGrounded ? t('card.factGroundedTooltip') : t('card.factTooltip');
-    const badgeGlyph = isGrounded ? factIcon(post.fact_score) : (post.fact_score >= 62 ? '◎' : '○');
     const factBadge = el('button', {
       type: 'button',
       className: `badge badge--fact-btn ${factClass(post.fact_score)}${isGrounded ? ' is-grounded' : ''}`,
-      textContent: `${badgeGlyph} ${post.fact_score}`,
       title: badgeTip,
       'aria-label': `${badgeTip} (${post.fact_score}/100)`,
       'aria-expanded': 'false',
-    });
+    }, [
+      createFactGaugeSvg(post.fact_score, isGrounded),
+      el('span', { className: 'fact-score-num', textContent: String(post.fact_score) }),
+    ]);
 
     const followBtn = el('button', {
       type: 'button',

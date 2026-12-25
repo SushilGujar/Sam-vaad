@@ -796,11 +796,29 @@
   }
   .badge--fact-btn {
     cursor: pointer;
-    transition: background-color 0.14s ease, box-shadow 0.14s ease;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    padding-inline: 0.45rem 0.55rem;
+    transition: background-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease;
   }
   .badge--fact-btn:hover,
   .badge--fact-btn.is-active {
     background: color-mix(in oklab, currentColor 18%, var(--surface));
+  }
+  .fact-gauge-svg {
+    inline-size: 1rem;
+    block-size: 1rem;
+    flex-shrink: 0;
+    display: block;
+  }
+  .fact-gauge-hub {
+    fill: var(--surface);
+  }
+  .fact-score-num {
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+    line-height: 1;
   }
   .badge--lang {
     color: var(--accent);
