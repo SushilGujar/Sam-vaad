@@ -17,7 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.main import app  # noqa: E402
 from app.schemas import FeedRequest, Platform, RawPost, Strictness  # noqa: E402
-from app.services.dedup import canonicalize_url, deduplicate_posts  # noqa: E402
+from app.services.dedup import canonicalize_text, canonicalize_url, deduplicate_posts  # noqa: E402
 from app.services.fact_scorer import score_factuality_deterministic  # noqa: E402
 from app.services.noise_filter import evaluate_noise  # noqa: E402
 from app.services.pipeline import process_feed  # noqa: E402
@@ -35,6 +35,10 @@ class TestVerityFeedPipeline(unittest.TestCase):
     def test_canonicalize_url_strips_tracking(self) -> None:
         raw = "https://www.Europa.eu/energy/report/?utm_source=x&fbclid=IwAR99&keep=1#top"
         self.assertEqual(canonicalize_url(raw), "https://europa.eu/energy/report?keep=1")
+        self.assertEqual(
+            canonicalize_text("Expanded AI post.\xa0\n1\n/\n2"),
+            "Expanded AI post. 1/2",
+        )
 
     def test_dedup_keeps_earliest_original_and_suppresses_reposts(self) -> None:
         posts = [

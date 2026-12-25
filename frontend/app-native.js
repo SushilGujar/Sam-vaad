@@ -420,6 +420,10 @@ function isValidExternalUrl(raw) {
 
 function cleanPostProse(text, stripUrls = false) {
   let out = String(text || '')
+    .replace(/\u00a0/g, ' ')
+    // Rejoin split thread/carousel part counters ("1\n/\n2" -> "1/2")
+    .replace(/\s*\n+\s*(\d{1,3})\s*\n+\s*\/\s*\n+\s*(\d{1,3})(?=\s*(?:\n|$))/g, ' $1/$2')
+    .replace(/\b(\d{1,3})\s*\n+\s*\/\s*\n+\s*(\d{1,3})\b/g, '$1/$2')
     // Strip Hacker News / RSS metadata boilerplate
     .replace(/\s*Article\s+URL:\s*https?:\/\/\S+/gi, '')
     .replace(/\s*Comments\s+URL:\s*(?:https?:\/\/\S+)?/gi, '')

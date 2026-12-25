@@ -78,7 +78,14 @@ def extract_canonical_urls(post: RawPost) -> List[str]:
 
 def canonicalize_text(text: str) -> str:
     """Strip repost wrappers, URLs, trailing hashtags, and normalize spacing."""
-    cleaned = REPOST_PREFIX_RE.sub("", text.strip())
+    cleaned = REPOST_PREFIX_RE.sub("", text.strip()).replace("\u00a0", " ")
+    # Rejoin thread/carousel counters broken across lines in DOM scraping (e.g. "1\n/\n2" -> "1/2")
+    cleaned = re.sub(
+        r"\s*\n+\s*(\d{1,3})\s*\n+\s*/\s*\n+\s*(\d{1,3})(?=\s*(?:\n|$))",
+        r" \1/\2",
+        cleaned,
+    )
+    cleaned = re.sub(r"\b(\d{1,3})\s*\n+\s*/\s*\n+\s*(\d{1,3})\b", r"\1/\2", cleaned)
     cleaned = URL_RE.sub(" ", cleaned)
     cleaned = HASHTAG_TAIL_RE.sub("", cleaned)
     cleaned = WHITESPACE_RE.sub(" ", cleaned).strip()

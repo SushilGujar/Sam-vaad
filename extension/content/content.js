@@ -455,7 +455,12 @@
       seenLine.add(t);
       lines.push(t);
     }
-    const text = lines.join('\n').trim();
+    const text = lines
+      .join('\n')
+      .replace(/\u00a0/g, ' ')
+      .replace(/\s*\n+\s*(\d{1,3})\s*\n+\s*\/\s*\n+\s*(\d{1,3})(?=\s*(?:\n|$))/g, ' $1/$2')
+      .replace(/\b(\d{1,3})\s*\n+\s*\/\s*\n+\s*(\d{1,3})\b/g, '$1/$2')
+      .trim();
     if (text.length < 12) return null;
 
     const media = extractImages(el, ['cdninstagram.com', 'fbcdn.net'], 180);
