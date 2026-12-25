@@ -1571,16 +1571,26 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     const originalUrl = isValidExternalUrl(post.url)
       ? post.url
       : (post.external_urls || []).find((u) => isValidExternalUrl(u)) || '';
+    const citedExternalUrl = (post.external_urls || []).find((u) => isValidExternalUrl(u)) || '';
+    const articleUrl = citedExternalUrl || originalUrl;
+    const preferReaderOnClick = Boolean(articleUrl && (post.platform === 'rss' || citedExternalUrl));
     const originalLinkBadge = originalUrl
       ? el('a', {
           href: originalUrl,
           target: '_blank',
           rel: 'noopener noreferrer',
           className: 'card-icon-btn',
-          'aria-label': t('card.actionSource'),
-          title: t('card.actionSource'),
+          'aria-label': preferReaderOnClick ? 'Read article (Cmd/Ctrl+click to open externally)' : t('card.actionSource'),
+          title: preferReaderOnClick ? 'Read here · ⌘/Ctrl+click to open source' : t('card.actionSource'),
         }, [svgIcon('external')])
       : null;
+    if (originalLinkBadge && preferReaderOnClick) {
+      originalLinkBadge.addEventListener('click', (ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey || ev.button !== 0) return;
+        ev.preventDefault();
+        openArticleReader(articleUrl, post);
+      });
+    }
 
     let originalHeaderBtn = null;
     if (hasOriginalDiff) {
@@ -1829,8 +1839,6 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       originalHeaderBtn.addEventListener('click', toggleOriginalView);
     }
 
-    const articleUrl = (post.external_urls || []).find((u) => isValidExternalUrl(u)) || originalUrl;
-
     const actionsWrap = el('div', { className: 'post-footer-wrap' }, [
       el('div', { className: 'post-footer post-footer--icons' }, [
         el('div', { className: 'icon-actions-row' }, [
@@ -1964,17 +1972,8 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     const likesNum = Number(post.engagement?.likes || 0);
     const repliesNum = Number(post.engagement?.replies || 0);
     let sourceStrip = null;
-    if (articleUrl || likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
+    if (likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
       const stripChildren = [];
-      if (articleUrl) {
-        const quickReadBtn = el('button', {
-          type: 'button',
-          className: 'story-reader-chip',
-          textContent: 'Read here',
-        });
-        quickReadBtn.addEventListener('click', () => openArticleReader(articleUrl, post));
-        stripChildren.push(quickReadBtn);
-      }
       if (anglesToggleBtn) {
         stripChildren.push(anglesToggleBtn);
       }
@@ -2009,6 +2008,9 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       actionsWrap,
       audit,
     ]);
+    if (articleUrl) {
+      card._openReader = () => openArticleReader(articleUrl, post);
+    }
     attachCardRevealGestures(card);
     if (trackViews) attachViewTracking(card, post.id);
     return card;
@@ -4398,10 +4400,9 @@ function setupKeyboardShortcuts() {
       stepFocusedPost(e.key === 'j' ? 1 : -1);
     } else if (e.key === 'r') {
       const card = getActivePostCardForShortcut();
-      const readBtn = card?.querySelector('.story-reader-chip');
-      if (readBtn) {
+      if (typeof card?._openReader === 'function') {
         e.preventDefault();
-        readBtn.click();
+        card._openReader();
       }
     } else if (e.key === 'b') {
       const card = getActivePostCardForShortcut();
