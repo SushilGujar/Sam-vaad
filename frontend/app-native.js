@@ -256,16 +256,18 @@ function attachViewTracking(card, postId) {
   viewObserver.observe(card);
 }
 
-function el(tag, attrs = {}, children = []) {
+function el(tag, attrs = {}, ...childrenArgs) {
   const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
+  for (const [k, v] of Object.entries(attrs || {})) {
     if (v == null) continue;
     if (k === 'className') n.className = v;
     else if (k === 'textContent') n.textContent = v;
+    else if (k === 'checked' || k === 'disabled' || k === 'hidden') n[k] = Boolean(v);
     else if (k === 'href' && !/^https?:\/\//i.test(String(v))) continue;
     else n.setAttribute(k, String(v));
   }
-  for (const c of children) {
+  const flatChildren = childrenArgs.flat();
+  for (const c of flatChildren) {
     if (c != null) n.append(typeof c === 'string' ? document.createTextNode(c) : c);
   }
   return n;
@@ -3562,8 +3564,7 @@ function renderGlobalSiteToggles(sites) {
       return el(
         'label',
         { className: 'chip-toggle', title: `${site.name} (${site.topic})` },
-        cb,
-        el('span', { textContent: site.name })
+        [cb, el('span', { textContent: site.name })]
       );
     })
   );
