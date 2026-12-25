@@ -1886,29 +1886,11 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     }
 
     const mediaBlock = media(post);
-    const hasRichLinkCard = Boolean(
-      (post.media || []).some((m) => m.type === 'link' && (m.title || m.description || m.thumbnail))
-    );
-    const distinctCitedUrl = !hasRichLinkCard
-      ? (post.external_urls || []).find((u) => isValidExternalUrl(u) && u !== originalUrl) || ''
-      : '';
     const likesNum = Number(post.engagement?.likes || 0);
     const repliesNum = Number(post.engagement?.replies || 0);
     let sourceStrip = null;
-    if (distinctCitedUrl || articleUrl || likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
+    if (articleUrl || likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
       const stripChildren = [];
-      if (distinctCitedUrl) {
-        const host = new URL(distinctCitedUrl).hostname.replace(/^www\./i, '');
-        stripChildren.push(
-          el('a', {
-            className: 'story-source-chip',
-            href: distinctCitedUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            textContent: `↗ ${host}`,
-          })
-        );
-      }
       if (articleUrl) {
         const quickReadBtn = el('button', {
           type: 'button',
