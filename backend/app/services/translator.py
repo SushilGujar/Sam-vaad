@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import logging
 import os
 import re
-from typing import Dict, Optional, Tuple
+import time
+from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
 from app.schemas import AIConfig
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED_LANGUAGES: Dict[str, str] = {
     "en": "English",
@@ -44,6 +50,10 @@ STOPWORDS: Dict[str, set] = {
     "de": {"der", "die", "das", "und", "mit", "für", "ein", "eine", "nach", "laut", "von", "ist", "auf"},
     "pt": {"os", "as", "dos", "das", "para", "com", "uma", "em", "segundo", "sobre", "não", "mais"},
     "en": {"the", "and", "for", "with", "that", "from", "this", "according", "new", "report", "are", "was"},
+    "it": {"il", "lo", "la", "gli", "delle", "che", "con", "per", "una", "sono", "nuovo", "secondo"},
+    "nl": {"de", "het", "een", "van", "met", "voor", "zijn", "nieuwe", "volgens", "rapport"},
+    "tr": {"bir", "ve", "bu", "için", "ile", "göre", "yeni", "rapor", "olarak"},
+    "id": {"yang", "dan", "untuk", "dengan", "dari", "ini", "baru", "menurut", "laporan"},
     "bn": {"এ", "এই", "একটি", "আমরা", "আপনি", "সঙ্গে", "হয়েছে", "এবং", "নতুন"},
     "mr": {"आहे", "आणि", "हा", "ही", "हे", "असून", "नवीन", "माहिती", "अनुसार"},
     "te": {"మరియు", "ఉంది", "ఈ", "కొత్త", "వార్త", "అనేది", "సంఖ్య", "అధ్యయనం"},
@@ -133,6 +143,78 @@ WORD_GLOSSARY: Dict[str, Dict[str, str]] = {
 }
 
 _TRANSLATION_CACHE: Dict[Tuple[str, str], Tuple[str, str]] = {}
+_MAX_TRANSLATION_CACHE = 2000
+_INFLIGHT_TRANSLATIONS: Dict[Tuple[str, str], asyncio.Task] = {}
+_LLM_COOLDOWN_UNTIL: Dict[str, float] = {}
+_LLM_COOLDOWN_SECONDS = 120.0
+_PUBLIC_TRANS_SEM = asyncio.Semaphore(10)
+
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+}
+
+_NON_LATIN_SCRIPT_PATTERNS: Dict[str, str] = {
+    "hi": r"[\u0900-\u097f]",
+    "mr": r"[\u0900-\u097f]",
+    "bn": r"[\u0980-\u09ff]",
+    "gu": r"[\u0a80-\u0aff]",
+    "pa": r"[\u0a00-\u0a7f]",
+    "ta": r"[\u0b80-\u0bff]",
+    "te": r"[\u0c00-\u0c7f]",
+    "kn": r"[\u0c80-\u0cff]",
+    "ml": r"[\u0d00-\u0d7f]",
+    "ar": r"[\u0600-\u06ff]",
+    "ur": r"[\u0600-\u06ff]",
+    "fa": r"[\u0600-\u06ff]",
+    "ru": r"[\u0400-\u04ff]",
+    "zh-CN": r"[\u4e00-\u9fff]",
+    "ja": r"[\u3040-\u30ff\u4e00-\u9fff]",
+    "ko": r"[\uac00-\ud7af\u1100-\u11ff]",
+    "th": r"[\u0e00-\u0e7f]",
+}
+
+
+def _cache_translation(cache_key: Tuple[str, str], translated: str, engine: str) -> None:
+    if len(_TRANSLATION_CACHE) >= _MAX_TRANSLATION_CACHE:
+        # Drop oldest ~20% to keep cache bounded cleanly in insertion order
+        for old_key in list(_TRANSLATION_CACHE.keys())[: _MAX_TRANSLATION_CACHE // 5]:
+            _TRANSLATION_CACHE.pop(old_key, None)
+    _TRANSLATION_CACHE[cache_key] = (translated, engine)
+
+
+def _cooldown_key(provider: str, secret: str) -> str:
+    return f"{provider}:{hashlib.sha1(secret.encode('utf-8')).hexdigest()[:12]}"
+
+
+def _is_provider_cooled_down(provider: str, secret: str) -> bool:
+    until = _LLM_COOLDOWN_UNTIL.get(_cooldown_key(provider, secret), 0.0)
+    return time.monotonic() < until
+
+
+def _mark_provider_failed(provider: str, secret: str, exc: Exception) -> None:
+    cid = _cooldown_key(provider, secret)
+    first_trip = time.monotonic() >= _LLM_COOLDOWN_UNTIL.get(cid, 0.0)
+    _LLM_COOLDOWN_UNTIL[cid] = time.monotonic() + _LLM_COOLDOWN_SECONDS
+    if first_trip:
+        logger.warning("Translation provider %s failed; cooling down for %.0fs (%s)", provider, _LLM_COOLDOWN_SECONDS, type(exc).__name__)
+
+
+def _clear_provider_cooldown(provider: str, secret: str) -> None:
+    _LLM_COOLDOWN_UNTIL.pop(_cooldown_key(provider, secret), None)
+
+
+def _looks_valid_translation(original: str, candidate: str, target_lang: str) -> bool:
+    cand = (candidate or "").strip()
+    if not cand or cand.lower() == (original or "").strip().lower():
+        return False
+    script_re = _NON_LATIN_SCRIPT_PATTERNS.get(target_lang)
+    if script_re and not re.search(script_re, cand):
+        return False
+    return True
 
 
 def detect_language(text: str, hint: Optional[str] = None) -> str:
@@ -198,15 +280,6 @@ def _offline_translate(text: str, source_lang: str, target_lang: str) -> str:
         if mapped != result:
             return mapped
 
-    if target_lang in WORD_GLOSSARY:
-        glossary = WORD_GLOSSARY[target_lang]
-        def _sub_word(match: re.Match) -> str:
-            word = match.group(0)
-            replacement = glossary.get(word.lower())
-            if not replacement:
-                return word
-            return replacement.capitalize() if word[0].isupper() else replacement
-        return re.sub(r"\b[A-Za-z]+\b", _sub_word, result)
     return result
 
 
@@ -277,68 +350,221 @@ _MYMEMORY_ERR_MARKERS = (
 )
 
 
+def _extract_dict_chrome_text(payload: Any) -> str:
+    """Parse responses from translate_a/t?client=dict-chrome-ex (either [str] or [[str, lang]])."""
+    if not isinstance(payload, list) or not payload:
+        return ""
+    first = payload[0]
+    if isinstance(first, str):
+        return first.strip()
+    if isinstance(first, list):
+        parts: list[str] = []
+        for entry in payload:
+            if isinstance(entry, list) and entry and isinstance(entry[0], str):
+                parts.append(entry[0])
+            elif isinstance(entry, str):
+                parts.append(entry)
+        return " ".join(parts).strip()
+    return ""
+
+
 async def _public_google_translate(text: str, source_lang: str, target_lang: str) -> Optional[str]:
     chunks = _split_chunks(text, 1400)
-    translated_chunks: list[str] = []
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            for chunk in chunks:
-                if not chunk.strip():
-                    translated_chunks.append(chunk)
-                    continue
-                resp = await client.post(
-                    "https://translate.googleapis.com/translate_a/single",
-                    params={"client": "gtx", "sl": source_lang or "auto", "tl": target_lang, "dt": "t"},
-                    data={"q": chunk},
-                )
-                if resp.status_code != 200:
-                    return None
-                data = resp.json()
-                parts = [segment[0] for segment in (data[0] or []) if segment and segment[0]]
-                piece = "".join(parts).strip()
-                if not piece:
-                    return None
-                translated_chunks.append(piece)
-        joined = "\n".join(translated_chunks).strip()
-        return joined if joined else None
-    except Exception:
-        pass
+    sl = source_lang or "auto"
+    endpoints = (
+        ("t", "https://translate.googleapis.com/translate_a/t"),
+        ("t", "https://clients5.google.com/translate_a/t"),
+        ("single", "https://translate.googleapis.com/translate_a/single"),
+    )
+    async with _PUBLIC_TRANS_SEM:
+        try:
+            async with httpx.AsyncClient(timeout=6.0, headers=_BROWSER_HEADERS, follow_redirects=True) as client:
+                for kind, url in endpoints:
+                    translated_chunks: list[str] = []
+                    failed = False
+                    for chunk in chunks:
+                        if not chunk.strip():
+                            translated_chunks.append(chunk)
+                            continue
+                        params = (
+                            {"client": "dict-chrome-ex", "sl": sl, "tl": target_lang}
+                            if kind == "t"
+                            else {"client": "gtx", "sl": sl, "tl": target_lang, "dt": "t"}
+                        )
+                        resp = await client.post(url, params=params, data={"q": chunk})
+                        if resp.status_code != 200:
+                            failed = True
+                            break
+                        try:
+                            payload = resp.json()
+                        except Exception:
+                            failed = True
+                            break
+                        if kind == "t":
+                            piece = _extract_dict_chrome_text(payload)
+                        else:
+                            parts = [segment[0] for segment in (payload[0] or []) if segment and segment[0]]
+                            piece = "".join(parts).strip()
+                        if not piece:
+                            failed = True
+                            break
+                        translated_chunks.append(piece)
+                    if not failed and translated_chunks:
+                        joined = "\n".join(translated_chunks).strip()
+                        if _looks_valid_translation(text, joined, target_lang):
+                            return joined
+        except Exception:
+            pass
     return None
 
 
 async def _mymemory_translate(text: str, source_lang: str, target_lang: str) -> Optional[str]:
     chunks = _split_chunks(text, 450)
     translated_chunks: list[str] = []
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            for chunk in chunks:
-                if not chunk.strip():
-                    translated_chunks.append(chunk)
-                    continue
-                resp = await client.get(
-                    "https://api.mymemory.translated.net/get",
-                    params={"q": chunk, "langpair": f"{source_lang}|{target_lang}"},
-                )
-                if resp.status_code != 200:
-                    return None
-                payload = resp.json()
-                status_code = payload.get("responseStatus")
-                if status_code not in (200, "200", None):
-                    return None
-                piece = (payload.get("responseData", {}).get("translatedText") or "").strip()
-                upper = piece.upper()
-                if not piece or any(m in upper for m in _MYMEMORY_ERR_MARKERS):
-                    return None
-                translated_chunks.append(piece)
-        joined = "\n".join(translated_chunks).strip()
-        if joined and joined.lower() != text.lower():
-            return joined
-    except Exception:
-        pass
+    async with _PUBLIC_TRANS_SEM:
+        try:
+            async with httpx.AsyncClient(timeout=6.0, headers=_BROWSER_HEADERS) as client:
+                for chunk in chunks:
+                    if not chunk.strip():
+                        translated_chunks.append(chunk)
+                        continue
+                    resp = await client.get(
+                        "https://api.mymemory.translated.net/get",
+                        params={"q": chunk, "langpair": f"{source_lang}|{target_lang}"},
+                    )
+                    if resp.status_code != 200:
+                        return None
+                    payload = resp.json()
+                    status_code = payload.get("responseStatus")
+                    if status_code not in (200, "200", None):
+                        return None
+                    piece = (payload.get("responseData", {}).get("translatedText") or "").strip()
+                    upper = piece.upper()
+                    if not piece or any(m in upper for m in _MYMEMORY_ERR_MARKERS):
+                        return None
+                    translated_chunks.append(piece)
+            joined = "\n".join(translated_chunks).strip()
+            if _looks_valid_translation(text, joined, target_lang):
+                return joined
+        except Exception:
+            pass
     return None
 
 
-async def translate_text(text: str, target_language: str = "en", source_language: Optional[str] = None, ai_config: Optional[AIConfig] = None) -> Tuple[str, str, bool, str]:
+async def _translate_uncached(
+    text: str,
+    src: str,
+    tgt: str,
+    ai_config: Optional[AIConfig],
+) -> Tuple[str, str, bool, str]:
+    cache_key = (f"{src}:{text}", tgt)
+    gemini_key = (ai_config.gemini_api_key if ai_config else None) or os.getenv("GEMINI_API_KEY")
+    xai_key = (ai_config.xai_api_key if ai_config else None) or os.getenv("XAI_API_KEY")
+    openai_key = (ai_config.openai_api_key if ai_config else None) or os.getenv("OPENAI_API_KEY")
+    gtrans_key = (ai_config.google_translate_api_key if ai_config else None) or os.getenv("GOOGLE_TRANSLATE_API_KEY")
+    target_name = SUPPORTED_LANGUAGES[tgt]
+
+    if gemini_key and not _is_provider_cooled_down("gemini", gemini_key):
+        try:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+            prompt = f"Translate naturally into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Return ONLY translated text:\n\n{text}"
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(url, json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}})
+                if resp.status_code == 200:
+                    translated = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    _clear_provider_cooldown("gemini", gemini_key)
+                    _cache_translation(cache_key, translated, "gemini-2.5-flash")
+                    return translated, src, True, "gemini-2.5-flash"
+                raise RuntimeError(f"Gemini HTTP {resp.status_code}")
+        except Exception as exc:
+            _mark_provider_failed("gemini", gemini_key, exc)
+
+    if xai_key and not _is_provider_cooled_down("grok", xai_key):
+        from openai import AsyncOpenAI
+
+        pref_model = os.getenv("GROK_MODEL", "grok-3-mini").strip() or "grok-3-mini"
+        candidate_models = [pref_model] if pref_model == "grok-3-mini" else [pref_model, "grok-3-mini"]
+        client = AsyncOpenAI(api_key=xai_key, base_url="https://api.x.ai/v1", timeout=6.0)
+        last_exc: Optional[Exception] = None
+        for grok_model in candidate_models:
+            try:
+                resp = await client.chat.completions.create(
+                    model=grok_model,
+                    temperature=0.1,
+                    messages=[
+                        {"role": "system", "content": f"Translate accurately into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Output only translation."},
+                        {"role": "user", "content": text},
+                    ],
+                )
+                translated = (resp.choices[0].message.content or "").strip()
+                if translated:
+                    _clear_provider_cooldown("grok", xai_key)
+                    _cache_translation(cache_key, translated, grok_model)
+                    return translated, src, True, grok_model
+            except Exception as exc:
+                last_exc = exc
+                status_code = getattr(exc, "status_code", None)
+                if status_code in (401, 402, 403, 429):
+                    break
+        if last_exc is not None:
+            _mark_provider_failed("grok", xai_key, last_exc)
+
+    if openai_key and not _is_provider_cooled_down("openai", openai_key):
+        try:
+            from openai import AsyncOpenAI
+            client = AsyncOpenAI(api_key=openai_key, timeout=5.0)
+            resp = await client.chat.completions.create(
+                model="gpt-4o-mini",
+                temperature=0.1,
+                messages=[
+                    {"role": "system", "content": f"Translate accurately into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Output only translation."},
+                    {"role": "user", "content": text},
+                ],
+            )
+            translated = (resp.choices[0].message.content or "").strip()
+            if translated:
+                _clear_provider_cooldown("openai", openai_key)
+                _cache_translation(cache_key, translated, "gpt-4o-mini")
+                return translated, src, True, "gpt-4o-mini"
+        except Exception as exc:
+            _mark_provider_failed("openai", openai_key, exc)
+
+    if gtrans_key and not _is_provider_cooled_down("google_translate", gtrans_key):
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post("https://translation.googleapis.com/language/translate/v2", params={"key": gtrans_key}, json={"q": text, "target": tgt, "format": "text"})
+                if resp.status_code == 200:
+                    translated = resp.json()["data"]["translations"][0]["translatedText"]
+                    _clear_provider_cooldown("google_translate", gtrans_key)
+                    _cache_translation(cache_key, translated, "google-translate-v2")
+                    return translated, src, True, "google-translate-v2"
+                raise RuntimeError(f"Google Translate API HTTP {resp.status_code}")
+        except Exception as exc:
+            _mark_provider_failed("google_translate", gtrans_key, exc)
+
+    public = await _public_google_translate(text, src, tgt)
+    if public:
+        _cache_translation(cache_key, public, "google-web-translate")
+        return public, src, True, "google-web-translate"
+
+    public = await _mymemory_translate(text, src, tgt)
+    if public:
+        _cache_translation(cache_key, public, "mymemory-web-translate")
+        return public, src, True, "mymemory-web-translate"
+
+    translated = _offline_translate(text, src, tgt)
+    if translated != text:
+        return translated, src, True, "local-lexicon-engine"
+
+    return text, src, False, "translation-unavailable"
+
+
+async def translate_text(
+    text: str,
+    target_language: str = "en",
+    source_language: Optional[str] = None,
+    ai_config: Optional[AIConfig] = None,
+) -> Tuple[str, str, bool, str]:
     src = detect_language(text, hint=source_language)
     tgt = target_language if target_language in SUPPORTED_LANGUAGES else "en"
     if src == tgt:
@@ -349,73 +575,17 @@ async def translate_text(text: str, target_language: str = "en", source_language
         cached_text, cached_engine = _TRANSLATION_CACHE[cache_key]
         return cached_text, src, cached_text != text, cached_engine
 
-    gemini_key = (ai_config.gemini_api_key if ai_config else None) or os.getenv("GEMINI_API_KEY")
-    xai_key = (ai_config.xai_api_key if ai_config else None) or os.getenv("XAI_API_KEY")
-    openai_key = (ai_config.openai_api_key if ai_config else None) or os.getenv("OPENAI_API_KEY")
-    gtrans_key = (ai_config.google_translate_api_key if ai_config else None) or os.getenv("GOOGLE_TRANSLATE_API_KEY")
-    target_name = SUPPORTED_LANGUAGES[tgt]
-
-    if gemini_key:
+    # Skip inflight deduplication if per-request BYOK keys differ
+    if ai_config is None:
+        existing = _INFLIGHT_TRANSLATIONS.get(cache_key)
+        if existing is not None:
+            return await existing
+        task = asyncio.create_task(_translate_uncached(text, src, tgt, None))
+        _INFLIGHT_TRANSLATIONS[cache_key] = task
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
-            prompt = f"Translate naturally into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Return ONLY translated text:\n\n{text}"
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.post(url, json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.1}})
-                if resp.status_code == 200:
-                    translated = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    _TRANSLATION_CACHE[cache_key] = (translated, "gemini-2.5-flash")
-                    return translated, src, True, "gemini-2.5-flash"
-        except Exception:
-            pass
+            return await task
+        finally:
+            if _INFLIGHT_TRANSLATIONS.get(cache_key) is task:
+                _INFLIGHT_TRANSLATIONS.pop(cache_key, None)
 
-    if xai_key:
-        try:
-            from openai import AsyncOpenAI
-            grok_model = os.getenv("GROK_MODEL", "grok-2").strip() or "grok-2"
-            client = AsyncOpenAI(api_key=xai_key, base_url="https://api.x.ai/v1", timeout=6.0)
-            resp = await client.chat.completions.create(model=grok_model, temperature=0.1, messages=[{"role":"system","content":f"Translate accurately into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Output only translation."},{"role":"user","content":text}])
-            translated = (resp.choices[0].message.content or "").strip()
-            if translated:
-                _TRANSLATION_CACHE[cache_key] = (translated, grok_model)
-                return translated, src, True, grok_model
-        except Exception:
-            pass
-
-    if openai_key:
-        try:
-            from openai import AsyncOpenAI
-            client = AsyncOpenAI(api_key=openai_key, timeout=5.0)
-            resp = await client.chat.completions.create(model="gpt-4o-mini", temperature=0.1, messages=[{"role":"system","content":f"Translate accurately into {target_name}. Preserve paragraphs, line breaks, lists, Markdown emphasis, headings, hashtags, mentions, URLs, and numbers. Do not flatten the structure. Output only translation."},{"role":"user","content":text}])
-            translated = (resp.choices[0].message.content or "").strip()
-            if translated:
-                _TRANSLATION_CACHE[cache_key] = (translated, "gpt-4o-mini")
-                return translated, src, True, "gpt-4o-mini"
-        except Exception:
-            pass
-
-    if gtrans_key:
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.post("https://translation.googleapis.com/language/translate/v2", params={"key": gtrans_key}, json={"q": text, "target": tgt, "format": "text"})
-                if resp.status_code == 200:
-                    translated = resp.json()["data"]["translations"][0]["translatedText"]
-                    _TRANSLATION_CACHE[cache_key] = (translated, "google-translate-v2")
-                    return translated, src, True, "google-translate-v2"
-        except Exception:
-            pass
-
-    public = await _public_google_translate(text, src, tgt)
-    if public:
-        _TRANSLATION_CACHE[cache_key] = (public, "google-web-translate")
-        return public, src, True, "google-web-translate"
-
-    public = await _mymemory_translate(text, src, tgt)
-    if public:
-        _TRANSLATION_CACHE[cache_key] = (public, "mymemory-web-translate")
-        return public, src, True, "mymemory-web-translate"
-
-    translated = _offline_translate(text, src, tgt)
-    if translated != text:
-        return translated, src, True, "local-lexicon-engine"
-
-    return text, src, False, "translation-unavailable"
+    return await _translate_uncached(text, src, tgt, ai_config)

@@ -22,7 +22,13 @@ from app.services.fact_scorer import score_factuality_deterministic  # noqa: E40
 from app.services.noise_filter import evaluate_noise  # noqa: E402
 from app.services.pipeline import process_feed  # noqa: E402
 from app.services.store import BASE_SLEEP_SECONDS, compute_sleep_duration_seconds, record_post_view  # noqa: E402
-from app.services.translator import detect_language, translate_text  # noqa: E402
+from app.services.translator import (  # noqa: E402
+    _LLM_COOLDOWN_UNTIL,
+    _TRANSLATION_CACHE,
+    _mymemory_translate,
+    detect_language,
+    translate_text,
+)
 
 
 class TestVerityFeedPipeline(unittest.TestCase):
@@ -564,6 +570,67 @@ class TestVerityFeedPipeline(unittest.TestCase):
                     os.environ.pop("SAMVAD_DB_PATH", None)
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev
+
+    def test_public_translation_recovers_from_429_and_rejects_junk(self) -> None:
+        from unittest.mock import patch
+        import httpx
+        from app.services import translator as tr_mod
+
+        class _MockResp:
+            def __init__(self, status_code: int, json_data=None) -> None:
+                self.status_code = status_code
+                self._json = json_data
+
+            def json(self):
+                if isinstance(self._json, Exception):
+                    raise self._json
+                return self._json
+
+        tr_mod._TRANSLATION_CACHE.clear()
+        tr_mod._LLM_COOLDOWN_UNTIL.clear()
+
+        async def fake_post(self, url, params=None, data=None, json=None):
+            if "translate.googleapis.com/translate_a/t" in url:
+                return _MockResp(429, ValueError("HTML block"))
+            if "clients5.google.com/translate_a/t" in url:
+                return _MockResp(200, [["यह एक परीक्षण समाचार है", "en"]])
+            return _MockResp(429, ValueError("blocked"))
+
+        async def fake_get_junk(self, url, params=None):
+            return _MockResp(200, {"responseStatus": 200, "responseData": {"translatedText": "Test123"}})
+
+        try:
+            with patch.object(httpx.AsyncClient, "post", fake_post), patch.object(httpx.AsyncClient, "get", fake_get_junk):
+                # MyMemory returning ASCII "Test123" for Hindi must be rejected
+                junk = asyncio.run(_mymemory_translate("Hello world", "en", "hi"))
+                self.assertIsNone(junk)
+
+                # Primary translate_a/t recovers via clients5 dict-chrome-ex endpoint cleanly
+                translated, src, is_tr, engine = asyncio.run(
+                    translate_text("This is a verified news test from London", target_language="hi")
+                )
+                self.assertEqual(src, "en")
+                self.assertTrue(is_tr)
+                self.assertEqual(engine, "google-web-translate")
+                self.assertEqual(translated, "यह एक परीक्षण समाचार है")
+
+                # Partial glossary corruption must NOT return fake Spanish for English text
+                async def fake_all_down(self, url, params=None, data=None, json=None):
+                    return _MockResp(429)
+
+                async def fake_mm_down(self, url, params=None):
+                    return _MockResp(429)
+
+                with patch.object(httpx.AsyncClient, "post", fake_all_down), patch.object(httpx.AsyncClient, "get", fake_mm_down):
+                    untr, _, untr_flag, untr_engine = asyncio.run(
+                        translate_text("Science updates with new mission data today", target_language="es")
+                    )
+                    self.assertFalse(untr_flag)
+                    self.assertEqual(untr_engine, "translation-unavailable")
+                    self.assertEqual(untr, "Science updates with new mission data today")
+        finally:
+            tr_mod._TRANSLATION_CACHE.clear()
+            tr_mod._LLM_COOLDOWN_UNTIL.clear()
 
 
 if __name__ == "__main__":
