@@ -743,6 +743,51 @@ class TestVerityFeedPipeline(unittest.TestCase):
             self.assertNotIn("secretTracker", joined)
             self.assertNotIn("Footer Noise", joined)
 
+    def test_signal_digest_groups_beats_and_ranks_corroborated_stories(self) -> None:
+        client = TestClient(app)
+        resp = client.post(
+            "/api/feed/digest",
+            json={
+                "target_language": "en",
+                "stats": {"total_ingested": 28, "duplicates_removed": 6, "noise_filtered": 4},
+                "posts": [
+                    {
+                        "id": "p1",
+                        "author": "BBC World",
+                        "platform": "rss",
+                        "topic": "World",
+                        "fact_score": 88,
+                        "duplicate_count": 2,
+                        "signal_score": 90,
+                        "translated_text": "Global Grid Treaty Signed\n\nOver 40 nations ratified clean grid interconnection standards today.",
+                        "external_urls": ["https://bbc.co.uk/news/grid"],
+                    },
+                    {
+                        "id": "p2",
+                        "author": "NASA",
+                        "platform": "rss",
+                        "topic": "Space",
+                        "fact_score": 94,
+                        "duplicate_count": 0,
+                        "signal_score": 95,
+                        "translated_text": "Artemis Telemetry Milestone — Engineers completed optical comms tests across lunar orbit.",
+                        "external_urls": ["https://nasa.gov/artemis"],
+                    },
+                ],
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertEqual(data["total_stories"], 2)
+        self.assertEqual(data["corroborated_count"], 1)
+        self.assertIn("6 duplicates clustered", data["summary"])
+        beats = [sec["beat"] for sec in data["sections"]]
+        self.assertIn("World & Policy", beats)
+        self.assertIn("Science & Space", beats)
+        world_item = next(sec["items"][0] for sec in data["sections"] if sec["beat"] == "World & Policy")
+        self.assertEqual(world_item["corroborated_sources"], 3)
+        self.assertEqual(world_item["title"], "Global Grid Treaty Signed")
+
 
 if __name__ == "__main__":
     unittest.main()

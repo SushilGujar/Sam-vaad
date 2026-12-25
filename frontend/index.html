@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=61">
-  <script type="module" src="/assets/app-native.js?v=64"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=62">
+  <script type="module" src="/assets/app-native.js?v=65"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -92,6 +92,7 @@
             </button>
           </div>
           <div class="feed-nav-meta">
+            <button type="button" id="feed-digest-btn" class="subtle-nav-btn digest-pill-btn" title="Open 30-second Signal Briefing (d)">✦ Briefing</button>
             <button type="button" id="feed-autorefresh-btn" class="subtle-nav-btn autorefresh-pill is-live" aria-pressed="true" title="Toggle automatic live refresh">
               <span class="autorefresh-dot" aria-hidden="true"></span>
               <span id="feed-autorefresh-label">Auto · 15s</span>
@@ -128,7 +129,7 @@
   </main>
 
   <footer class="site-footer">
-    <p>Samvad · Original posts · Anti-bot trending · Source cues &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> navigate · <code>f</code> full screen</p>
+    <p>Samvad · Original posts · Anti-bot trending · Source cues &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> nav · <code>r</code> read · <code>b</code> save · <code>x</code> hide · <code>d</code> briefing · <code>f</code> focus</p>
   </footer>
 
   <nav class="feed-nav-dock" aria-label="Quick post navigation">
@@ -645,12 +646,30 @@
           <span id="reader-time-label" class="reader-time-label" hidden></span>
         </div>
         <div class="reader-header-actions">
+          <button type="button" id="reader-copy-highlights-btn" class="subtle-nav-btn" hidden>Copy highlights</button>
           <button type="button" id="reader-lang-toggle-btn" class="subtle-nav-btn" hidden aria-pressed="false">Original</button>
           <a id="reader-external-link" class="subtle-nav-btn" href="#" target="_blank" rel="noopener noreferrer">Open ↗</a>
           <button type="button" id="reader-close-btn" class="flat-icon-btn flat-icon-btn--sm" aria-label="Close reader" autofocus>✕</button>
         </div>
       </header>
       <div id="reader-body" class="reader-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: 30-Second Signal Briefing -->
+  <dialog id="digest-dialog" class="reader-dialog digest-dialog" closedby="any" aria-label="Signal Briefing">
+    <div class="reader-sheet">
+      <header class="reader-header">
+        <div class="reader-meta-cluster">
+          <span class="reader-site-pill">✦ Signal Briefing</span>
+          <span id="digest-meta-label" class="reader-time-label" hidden></span>
+        </div>
+        <div class="reader-header-actions">
+          <button type="button" id="digest-copy-btn" class="subtle-nav-btn" hidden>Copy Markdown</button>
+          <button type="button" id="digest-close-btn" class="flat-icon-btn flat-icon-btn--sm" aria-label="Close briefing" autofocus>✕</button>
+        </div>
+      </header>
+      <div id="digest-body" class="reader-body"></div>
     </div>
   </dialog>
 

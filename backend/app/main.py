@@ -20,6 +20,8 @@ from app.schemas import (
     ArticleExtractResponse,
     CommunityNoteRequest,
     ComposeRequest,
+    DigestRequest,
+    DigestResponse,
     FeedRequest,
     FeedResponse,
     FollowRequest,
@@ -57,6 +59,7 @@ from app.services.oauth import (
     exchange_authorization,
     save_direct_token,
 )
+from app.services.digest import build_signal_digest
 from app.services.pipeline import process_feed
 from app.services.reader import fetch_and_extract_article
 from app.services.store import (
@@ -159,6 +162,17 @@ async def api_extract_article(req: ArticleExtractRequest) -> ArticleExtractRespo
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not extract article: {exc}") from exc
+
+
+@app.post("/api/feed/digest", response_model=DigestResponse)
+async def api_feed_digest(req: DigestRequest) -> DigestResponse:
+    result = await build_signal_digest(
+        posts=req.posts,
+        stats=req.stats,
+        target_language=req.target_language,
+        ai_config=req.ai_config,
+    )
+    return DigestResponse(**result)
 
 
 @app.post("/api/settings/status")

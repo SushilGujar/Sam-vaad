@@ -292,3 +292,35 @@ class ArticleExtractResponse(BaseModel):
     target_language: str = "en"
     is_translated: bool = False
     translation_engine: str = "native-passthrough"
+
+
+class DigestRequest(BaseModel):
+    posts: List[Dict[str, Any]] = Field(default_factory=list)
+    stats: Dict[str, Any] = Field(default_factory=dict)
+    target_language: str = "en"
+    ai_config: Optional[AIConfig] = None
+
+
+class DigestItem(BaseModel):
+    post_id: str
+    author: str
+    platform: str
+    fact_score: int
+    corroborated_sources: int = 1
+    title: str
+    takeaway: str = ""
+    url: str = ""
+
+
+class DigestSection(BaseModel):
+    beat: str
+    items: List[DigestItem] = Field(default_factory=list)
+
+
+class DigestResponse(BaseModel):
+    headline: str
+    summary: str
+    sections: List[DigestSection] = Field(default_factory=list)
+    total_stories: int = 0
+    corroborated_count: int = 0
+    target_language: str = "en"

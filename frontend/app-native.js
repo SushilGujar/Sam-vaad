@@ -3397,10 +3397,28 @@ function renderGlobalSiteToggles(sites) {
 }
 
 let activeReaderReqId = 0;
+const STORAGE_HIGHLIGHTS = 'samvad_reader_highlights';
+
+function loadReaderHighlightsMap() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_HIGHLIGHTS) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+function saveReaderHighlightsMap(map) {
+  try {
+    localStorage.setItem(STORAGE_HIGHLIGHTS, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function renderReaderArticle(article, showOriginal) {
   const body = document.getElementById('reader-body');
   const langToggleBtn = document.getElementById('reader-lang-toggle-btn');
+  const copyHiBtn = document.getElementById('reader-copy-highlights-btn');
   if (!body) return;
 
   const title = !showOriginal && article.translated_title ? article.translated_title : article.title;
@@ -3408,8 +3426,18 @@ function renderReaderArticle(article, showOriginal) {
     ? article.translated_paragraphs
     : (article.paragraphs || []);
 
+  const articleKey = String(article.url || title || '');
+  const highlightsMap = loadReaderHighlightsMap();
+  const hiSet = new Set(Array.isArray(highlightsMap[articleKey]) ? highlightsMap[articleKey] : []);
+
+  const syncCopyHighlightsBtn = () => {
+    if (!copyHiBtn) return;
+    copyHiBtn.hidden = hiSet.size === 0;
+    copyHiBtn.textContent = `Copy highlights (${hiSet.size})`;
+  };
+
   const nodes = [el('h2', { className: 'reader-title', textContent: title || 'Article' })];
-  const metaParts = [article.byline, article.published_at ? formatRelativeTime(article.published_at) : '']
+  const metaParts = [article.byline, article.published_at ? formatRelativeTime(article.published_at) : '', paragraphs.length ? 'Click paragraph to highlight' : '']
     .filter(Boolean)
     .join(' · ');
   if (metaParts) {
@@ -3419,13 +3447,62 @@ function renderReaderArticle(article, showOriginal) {
     nodes.push(el('img', { className: 'reader-hero-img', src: article.lead_image, alt: title || '' }));
   }
   if (paragraphs.length) {
-    for (const pText of paragraphs) {
-      nodes.push(el('p', { className: 'reader-paragraph', textContent: pText }));
-    }
+    paragraphs.forEach((pText, idx) => {
+      const pEl = el('p', {
+        className: `reader-paragraph${hiSet.has(idx) ? ' is-highlighted' : ''}`,
+        textContent: pText,
+        tabindex: '0',
+        role: 'button',
+        'aria-pressed': String(hiSet.has(idx)),
+      });
+      const toggleHighlight = () => {
+        if (hiSet.has(idx)) hiSet.delete(idx);
+        else hiSet.add(idx);
+        const on = hiSet.has(idx);
+        pEl.classList.toggle('is-highlighted', on);
+        pEl.setAttribute('aria-pressed', String(on));
+        const nextMap = loadReaderHighlightsMap();
+        if (hiSet.size) nextMap[articleKey] = [...hiSet].sort((a, b) => a - b);
+        else delete nextMap[articleKey];
+        saveReaderHighlightsMap(nextMap);
+        syncCopyHighlightsBtn();
+      };
+      pEl.addEventListener('click', toggleHighlight);
+      pEl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleHighlight();
+        }
+      });
+      nodes.push(pEl);
+    });
   } else {
     nodes.push(el('p', { className: 'reader-status-msg', textContent: 'No extractable body paragraphs found. Use Open ↗ to view on publisher site.' }));
   }
   body.replaceChildren(...nodes);
+  syncCopyHighlightsBtn();
+
+  if (copyHiBtn) {
+    copyHiBtn.onclick = async () => {
+      const ordered = [...hiSet].sort((a, b) => a - b).filter((i) => i < paragraphs.length);
+      if (!ordered.length) return;
+      const md = [
+        `## ${title || 'Article'}`,
+        article.url ? `Source: ${article.url}` : '',
+        '',
+        ...ordered.map((i) => `> ${paragraphs[i]}`),
+      ]
+        .filter((line, pos, arr) => line || (pos > 0 && arr[pos - 1]))
+        .join('\n\n');
+      try {
+        await navigator.clipboard?.writeText(md);
+        copyHiBtn.textContent = 'Copied ✓';
+        setTimeout(() => syncCopyHighlightsBtn(), 1800);
+      } catch {
+        // Ignore clipboard errors
+      }
+    };
+  }
 
   if (langToggleBtn) {
     langToggleBtn.hidden = !article.is_translated;
@@ -3743,6 +3820,8 @@ function setupSubtleFeedNav() {
     }
   });
 
+  const digestBtn = document.getElementById('feed-digest-btn');
+  digestBtn?.addEventListener('click', () => openSignalBriefing());
   refreshBtn?.addEventListener('click', () => loadFeed());
   liveToggleBtn?.addEventListener('click', () => {
     window._activateFeedView?.('for-you', 'all');
@@ -3898,10 +3977,127 @@ function setupSubtleFeedNav() {
   );
 }
 
+function digestToMarkdown(digest) {
+  const lines = [`# ${digest.headline || 'Samvad Signal Briefing'}`, '', digest.summary || '', ''];
+  for (const sec of digest.sections || []) {
+    lines.push(`## ${sec.beat}`);
+    for (const item of sec.items || []) {
+      const corrob = item.corroborated_sources > 1 ? ` · ${item.corroborated_sources} sources` : '';
+      lines.push(`- **${item.title}** (${item.author} · Fact ${item.fact_score}${corrob})${item.url ? ` — ${item.url}` : ''}`);
+      if (item.takeaway) lines.push(`  ${item.takeaway}`);
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
+}
+
+async function openSignalBriefing() {
+  const dialog = document.getElementById('digest-dialog');
+  const body = document.getElementById('digest-body');
+  const metaEl = document.getElementById('digest-meta-label');
+  const copyBtn = document.getElementById('digest-copy-btn');
+  if (!dialog || !body) return;
+
+  if (!dialog.dataset.bound) {
+    dialog.dataset.bound = 'true';
+    document.getElementById('digest-close-btn')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target === dialog) dialog.close();
+    });
+  }
+
+  const posts = state.lastResult?.original_posts || [];
+  const stats = state.lastResult?.stats || {};
+  if (metaEl) {
+    metaEl.hidden = !posts.length;
+    metaEl.textContent = `${posts.length} stories`;
+  }
+  if (copyBtn) copyBtn.hidden = true;
+  body.replaceChildren(el('p', { className: 'reader-status-msg', textContent: 'Distilling high-signal briefing…' }));
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const resp = await fetch('/api/feed/digest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        posts,
+        stats,
+        target_language: state.prefs.targetLanguage || 'en',
+        ai_config: state.config,
+      }),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const digest = await resp.json();
+
+    const nodes = [
+      el('p', { className: 'digest-summary-banner', textContent: digest.summary }),
+      ...(digest.sections || []).map((sec) =>
+        el('section', { className: 'digest-section' }, [
+          el('h3', { className: 'digest-section__title', textContent: sec.beat }),
+          ...(sec.items || []).map((item) => {
+            const readItemBtn = isValidExternalUrl(item.url)
+              ? el('button', {
+                  type: 'button',
+                  className: 'story-reader-chip',
+                  textContent: 'Read here',
+                })
+              : null;
+            if (readItemBtn) {
+              readItemBtn.addEventListener('click', () => {
+                dialog.close();
+                openArticleReader(item.url, { original_text: item.title, translated_text: item.title });
+              });
+            }
+            return el('div', { className: 'digest-item' }, [
+              el('div', { className: 'digest-item__head' }, [
+                el('span', {
+                  className: 'digest-item__meta',
+                  textContent: `${item.author} · Fact ${item.fact_score}${item.corroborated_sources > 1 ? ` · ${item.corroborated_sources} sources` : ''}`,
+                }),
+                readItemBtn,
+              ]),
+              el('p', { className: 'digest-item__title', textContent: item.title }),
+              item.takeaway ? el('p', { className: 'digest-item__takeaway', textContent: item.takeaway }) : null,
+            ]);
+          }),
+        ])
+      ),
+    ];
+    body.replaceChildren(...nodes);
+
+    if (copyBtn) {
+      copyBtn.hidden = !(digest.sections && digest.sections.length);
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard?.writeText(digestToMarkdown(digest));
+          copyBtn.textContent = 'Copied ✓';
+          setTimeout(() => (copyBtn.textContent = 'Copy Markdown'), 1800);
+        } catch {
+          // Ignore clipboard errors
+        }
+      };
+    }
+  } catch (err) {
+    body.replaceChildren(el('p', { className: 'reader-status-msg', textContent: `Could not build briefing (${err.message}).` }));
+  }
+}
+
+function getActivePostCardForShortcut() {
+  const activePanel =
+    document.querySelector('.feed-list:not([hidden])') || document.getElementById('panel-original');
+  return (
+    activePanel?.querySelector('.post-card.is-focused') ||
+    activePanel?.querySelector('.post-card') ||
+    null
+  );
+}
+
 function setupKeyboardShortcuts() {
   document.addEventListener('keydown', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.querySelector('dialog[open]')) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === '/') {
       e.preventDefault();
       if (document.documentElement.dataset.focusMode === 'true') {
@@ -3911,9 +4107,41 @@ function setupKeyboardShortcuts() {
     } else if (e.key === 'n') {
       e.preventDefault();
       document.getElementById('open-compose-btn')?.click();
+    } else if (e.key === 'd') {
+      e.preventDefault();
+      openSignalBriefing();
     } else if (e.key === 'j' || e.key === 'k') {
       stepFocusedPost(e.key === 'j' ? 1 : -1);
-    } else if (e.key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    } else if (e.key === 'r') {
+      const card = getActivePostCardForShortcut();
+      const readBtn = card?.querySelector('.story-reader-chip');
+      if (readBtn) {
+        e.preventDefault();
+        readBtn.click();
+      }
+    } else if (e.key === 'b') {
+      const card = getActivePostCardForShortcut();
+      const bmBtn = card?.querySelector('.icon-action-btn--bookmark');
+      if (bmBtn) {
+        e.preventDefault();
+        bmBtn.click();
+      }
+    } else if (e.key === 't') {
+      const card = getActivePostCardForShortcut();
+      const trBtn = card?.querySelector('.language-block .card-icon-btn[aria-pressed]');
+      if (trBtn) {
+        e.preventDefault();
+        trBtn.click();
+      }
+    } else if (e.key === 'x') {
+      const card = getActivePostCardForShortcut();
+      const hideBtn = card?.querySelector('.hide-forever-btn');
+      if (hideBtn) {
+        e.preventDefault();
+        hideBtn.click();
+        stepFocusedPost(1);
+      }
+    } else if (e.key === 'f') {
       e.preventDefault();
       window._toggleFocusMode?.();
     } else if (e.key === 'Escape' && !activeActionsCard && document.documentElement.dataset.focusMode === 'true') {
