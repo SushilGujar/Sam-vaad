@@ -4762,10 +4762,192 @@
     font-size: 0.84rem;
   }
   .global-sites-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+    margin-block-start: 0.25rem;
+  }
+  .global-sites-share {
+    margin-block-start: 0.5rem;
+  }
+
+  /* Multi-angle perspective pill & comparison drawer */
+  .angles-pill-btn {
     display: inline-flex;
     align-items: center;
+    gap: 0.3rem;
+    padding: 0.16rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklab, var(--accent) 32%, var(--border));
+    background: color-mix(in oklab, var(--accent) 9%, var(--surface));
+    color: var(--accent);
+    font: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .angles-pill-btn.is-open {
+    background: color-mix(in oklab, var(--accent) 18%, var(--surface));
+  }
+  .story-reader-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.16rem 0.52rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.74rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .story-reader-chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .angles-drawer {
+    display: grid;
+    gap: 0.55rem;
+    padding: 0.7rem 0.8rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    margin-block: 0.2rem 0.35rem;
+  }
+  .angles-drawer[hidden] {
+    display: none;
+  }
+  .angles-drawer__title {
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .angle-item {
+    display: grid;
+    gap: 0.22rem;
+    padding-block-start: 0.45rem;
+    border-block-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  }
+  .angle-item:first-of-type {
+    padding-block-start: 0;
+    border-block-start: 0;
+  }
+  .angle-item__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    font-size: 0.8rem;
+  }
+  .angle-item__author {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-weight: 650;
+  }
+  .angle-item__text {
+    margin: 0;
+    font-size: 0.84rem;
+    line-height: 1.45;
+    color: var(--text);
+  }
+
+  /* Full-article editorial reader dialog */
+  dialog.reader-dialog {
+    inline-size: min(44rem, 95vw);
+    max-inline-size: 95vw;
+    max-block-size: 88dvh;
+    margin: auto;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 24px 60px rgb(0 0 0 / 0.35);
+    overflow: hidden;
+  }
+  dialog.reader-dialog::backdrop {
+    background: rgb(10 12 18 / 0.68);
+    backdrop-filter: blur(4px);
+  }
+  .reader-sheet {
+    display: flex;
+    flex-direction: column;
+    max-block-size: 88dvh;
+  }
+  .reader-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 0.75rem;
-    margin-block-start: 0.25rem;
+    padding: 0.8rem 1.1rem;
+    border-block-end: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .reader-meta-cluster {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-inline-size: 0;
+  }
+  .reader-site-pill {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .reader-time-label {
+    font-size: 0.76rem;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .reader-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-shrink: 0;
+  }
+  .reader-body {
+    padding: 1.25rem 1.35rem 1.8rem;
+    overflow-y: auto;
+    display: grid;
+    gap: 0.9rem;
+    font-family: var(--reading-font, inherit);
+    font-size: var(--reading-size, 1rem);
+    line-height: 1.68;
+  }
+  .reader-title {
+    margin: 0;
+    font-family: 'Newsreader', Georgia, serif;
+    font-size: 1.55rem;
+    line-height: 1.24;
+    letter-spacing: -0.01em;
+  }
+  .reader-byline {
+    margin: 0;
+    font-size: 0.82rem;
+    color: var(--muted);
+  }
+  .reader-hero-img {
+    inline-size: 100%;
+    max-block-size: 20rem;
+    object-fit: cover;
+    border-radius: 0.7rem;
+  }
+  .reader-paragraph {
+    margin: 0;
+    color: var(--text);
+  }
+  .reader-status-msg {
+    color: var(--muted);
+    font-size: 0.92rem;
   }
 
   @media (max-width: 600px) {

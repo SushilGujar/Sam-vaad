@@ -85,6 +85,17 @@ class TrendingTopic(BaseModel):
     avg_fact_score: int
 
 
+class AlternateSource(BaseModel):
+    id: str
+    platform: Platform
+    author: str
+    author_handle: str = ""
+    url: str = ""
+    text: str
+    reason: str = ""
+    similarity_score: float = 0.0
+
+
 class ProcessedPost(BaseModel):
     id: str
     platform: Platform
@@ -105,6 +116,7 @@ class ProcessedPost(BaseModel):
     duplicate_count: int = 0
     suppressed_platforms: List[str] = Field(default_factory=list)
     suppressed_reasons: List[str] = Field(default_factory=list)
+    alternate_sources: List[AlternateSource] = Field(default_factory=list)
     signal_score: int
     noise_flags: List[str] = Field(default_factory=list)
     fact_score: int
@@ -256,3 +268,27 @@ class TranslateResponse(BaseModel):
     target_language: str
     is_translated: bool
     engine: str
+
+
+class ArticleExtractRequest(BaseModel):
+    url: str
+    target_language: str = "en"
+    ai_config: Optional[AIConfig] = None
+
+
+class ArticleExtractResponse(BaseModel):
+    url: str
+    title: str
+    translated_title: str
+    site_name: str
+    byline: Optional[str] = None
+    published_at: Optional[str] = None
+    lead_image: Optional[str] = None
+    paragraphs: List[str] = Field(default_factory=list)
+    translated_paragraphs: List[str] = Field(default_factory=list)
+    word_count: int = 0
+    reading_minutes: int = 1
+    detected_language: str = "en"
+    target_language: str = "en"
+    is_translated: bool = False
+    translation_engine: str = "native-passthrough"

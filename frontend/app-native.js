@@ -303,6 +303,13 @@ function svgIcon(name) {
     add('path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' });
     add('circle', { cx: '9', cy: '7', r: '4' });
     add('path', { d: 'm16 11 2 2 4-4' });
+  } else if (name === 'book') {
+    add('path', { d: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z' });
+    add('path', { d: 'M8 7h8M8 11h6' });
+  } else if (name === 'layers') {
+    add('path', { d: 'M12 3 3 8l9 5 9-5-9-5z' });
+    add('path', { d: 'm3 12 9 5 9-5' });
+    add('path', { d: 'm3 16 9 5 9-5' });
   }
   return svg;
 }
@@ -1776,12 +1783,26 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
         }, [svgIcon('external')])
       : null;
 
+    const articleUrl = (post.external_urls || []).find((u) => isValidExternalUrl(u)) || originalUrl;
+    const readerBtn = articleUrl
+      ? el('button', {
+          type: 'button',
+          className: 'icon-action-btn',
+          'aria-label': 'Read full article in Samvad',
+          title: 'Read article here',
+        }, [svgIcon('book')])
+      : null;
+    if (readerBtn) {
+      readerBtn.addEventListener('click', () => openArticleReader(articleUrl, post));
+    }
+
     const actionsWrap = el('div', { className: 'post-footer-wrap' }, [
       el('div', { className: 'post-footer post-footer--icons' }, [
         el('div', { className: 'icon-actions-row' }, [
           endorseBtn,
           bookmarkBtn,
           noteToggleBtn,
+          readerBtn,
           moreBtn,
           originalToggleBtn,
         ]),
@@ -1866,6 +1887,47 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       leadEyebrow = el('div', { className: 'lead-eyebrow', textContent: eyebrowText });
     }
 
+    const altSources = Array.isArray(post.alternate_sources) ? post.alternate_sources : [];
+    let anglesDrawer = null;
+    let anglesToggleBtn = null;
+    if (altSources.length > 0) {
+      anglesToggleBtn = el('button', {
+        type: 'button',
+        className: 'angles-pill-btn',
+        'aria-expanded': 'false',
+        textContent: `◎ ${altSources.length + 1} perspectives`,
+      });
+      anglesDrawer = el('div', { className: 'angles-drawer', hidden: true }, [
+        el('div', { className: 'angles-drawer__title', textContent: `Cross-source coverage (${altSources.length + 1} outlets)` }),
+        ...altSources.map((src) =>
+          el('div', { className: 'angle-item' }, [
+            el('div', { className: 'angle-item__head' }, [
+              el('span', { className: 'angle-item__author' }, [
+                platformLogo(src.platform),
+                el('span', { textContent: src.author || src.author_handle || src.platform }),
+              ]),
+              isValidExternalUrl(src.url)
+                ? el('a', {
+                    className: 'story-source-chip',
+                    href: src.url,
+                    target: '_blank',
+                    rel: 'noopener noreferrer',
+                    textContent: 'Open ↗',
+                  })
+                : null,
+            ]),
+            el('p', { className: 'angle-item__text', textContent: src.text }),
+          ])
+        ),
+      ]);
+      anglesToggleBtn.addEventListener('click', () => {
+        const nextOpen = anglesDrawer.hidden;
+        anglesDrawer.hidden = !nextOpen;
+        anglesToggleBtn.classList.toggle('is-open', nextOpen);
+        anglesToggleBtn.setAttribute('aria-expanded', String(nextOpen));
+      });
+    }
+
     const mediaBlock = media(post);
     const hasRichLinkCard = Boolean(
       (post.media || []).some((m) => m.type === 'link' && (m.title || m.description || m.thumbnail))
@@ -1876,7 +1938,7 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     const likesNum = Number(post.engagement?.likes || 0);
     const repliesNum = Number(post.engagement?.replies || 0);
     let sourceStrip = null;
-    if (bareExtUrl || likesNum >= 20 || repliesNum >= 10) {
+    if (bareExtUrl || articleUrl || likesNum >= 20 || repliesNum >= 10 || anglesToggleBtn) {
       const stripChildren = [];
       if (bareExtUrl) {
         const host = new URL(bareExtUrl).hostname.replace(/^www\./i, '');
@@ -1889,6 +1951,18 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
             textContent: `↗ ${host}`,
           })
         );
+      }
+      if (articleUrl) {
+        const quickReadBtn = el('button', {
+          type: 'button',
+          className: 'story-reader-chip',
+          textContent: 'Read here',
+        });
+        quickReadBtn.addEventListener('click', () => openArticleReader(articleUrl, post));
+        stripChildren.push(quickReadBtn);
+      }
+      if (anglesToggleBtn) {
+        stripChildren.push(anglesToggleBtn);
       }
       if (likesNum >= 20) {
         stripChildren.push(el('span', { className: 'story-meta-stat', textContent: `${formatCompactViews(likesNum)} pts` }));
@@ -1914,6 +1988,7 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       visualFirst ? bodySection : mediaBlock,
       quoteBlock,
       sourceStrip,
+      anglesDrawer,
       commentsBox,
       notesBox,
       noteForm,
@@ -3325,6 +3400,14 @@ function renderGlobalSiteToggles(sites) {
 
   if (!container.dataset.actionsBound) {
     container.dataset.actionsBound = 'true';
+    const applyPackTopics = (topicsSet) => {
+      const urlToTopic = new Map(state.globalSitesCatalog.map((s) => [s.url, String(s.topic || '').toLowerCase()]));
+      container.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        const t = urlToTopic.get(cb.value) || '';
+        cb.checked = topicsSet.has(t);
+      });
+      updateCountBadge();
+    };
     document.getElementById('global-sites-all-btn')?.addEventListener('click', () => {
       container.querySelectorAll('input[type="checkbox"]').forEach((cb) => (cb.checked = true));
       updateCountBadge();
@@ -3333,6 +3416,204 @@ function renderGlobalSiteToggles(sites) {
       container.querySelectorAll('input[type="checkbox"]').forEach((cb) => (cb.checked = false));
       updateCountBadge();
     });
+    for (const packBtn of document.querySelectorAll('[data-feed-pack]')) {
+      packBtn.addEventListener('click', () => {
+        const pack = packBtn.getAttribute('data-feed-pack');
+        if (pack === 'tech') applyPackTopics(new Set(['tech', 'engineering']));
+        else if (pack === 'world') applyPackTopics(new Set(['world', 'economics']));
+        else if (pack === 'science') applyPackTopics(new Set(['science', 'space', 'ideas']));
+      });
+    }
+    document.getElementById('copy-feed-preset-btn')?.addEventListener('click', async () => {
+      const shareBtn = document.getElementById('copy-feed-preset-btn');
+      const checkedSites = [...container.querySelectorAll('input:checked')].map((x) => x.value);
+      const preset = {
+        targetLanguage: state.prefs.targetLanguage,
+        strictness: document.getElementById('strictness-select')?.value || state.prefs.strictness,
+        minFactScore: Number(document.getElementById('min-fact-range')?.value ?? state.prefs.minFactScore ?? 0),
+        platforms: [...document.querySelectorAll('#platform-toggles input:checked')].map((x) => x.value),
+        rssFeeds: checkedSites.length < state.globalSitesCatalog.length ? checkedSites : null,
+        autoRefreshSeconds: Number(document.getElementById('auto-refresh-select')?.value ?? 15),
+      };
+      try {
+        const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(preset))))
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/g, '');
+        const shareUrl = `${window.location.origin}${window.location.pathname}?feed=${encoded}`;
+        await navigator.clipboard?.writeText(shareUrl);
+        if (shareBtn) {
+          shareBtn.textContent = 'Copied link ✓';
+          setTimeout(() => (shareBtn.textContent = 'Copy shareable feed link'), 2200);
+        }
+      } catch {
+        // Ignore clipboard errors on restricted contexts
+      }
+    });
+  }
+}
+
+let activeReaderReqId = 0;
+
+function renderReaderArticle(article, showOriginal) {
+  const body = document.getElementById('reader-body');
+  const langToggleBtn = document.getElementById('reader-lang-toggle-btn');
+  if (!body) return;
+
+  const title = !showOriginal && article.translated_title ? article.translated_title : article.title;
+  const paragraphs = !showOriginal && article.translated_paragraphs?.length
+    ? article.translated_paragraphs
+    : (article.paragraphs || []);
+
+  const nodes = [el('h2', { className: 'reader-title', textContent: title || 'Article' })];
+  const metaParts = [article.byline, article.published_at ? formatRelativeTime(article.published_at) : '']
+    .filter(Boolean)
+    .join(' · ');
+  if (metaParts) {
+    nodes.push(el('p', { className: 'reader-byline', textContent: metaParts }));
+  }
+  if (isValidExternalUrl(article.lead_image)) {
+    nodes.push(el('img', { className: 'reader-hero-img', src: article.lead_image, alt: title || '' }));
+  }
+  if (paragraphs.length) {
+    for (const pText of paragraphs) {
+      nodes.push(el('p', { className: 'reader-paragraph', textContent: pText }));
+    }
+  } else {
+    nodes.push(el('p', { className: 'reader-status-msg', textContent: 'No extractable body paragraphs found. Use Open ↗ to view on publisher site.' }));
+  }
+  body.replaceChildren(...nodes);
+
+  if (langToggleBtn) {
+    langToggleBtn.hidden = !article.is_translated;
+    langToggleBtn.setAttribute('aria-pressed', String(showOriginal));
+    langToggleBtn.textContent = showOriginal ? 'Show translated' : 'Show original';
+  }
+}
+
+async function openArticleReader(url, fallbackPost = null) {
+  const dialog = document.getElementById('reader-dialog');
+  const body = document.getElementById('reader-body');
+  const siteEl = document.getElementById('reader-site-label');
+  const timeEl = document.getElementById('reader-time-label');
+  const extLink = document.getElementById('reader-external-link');
+  const langToggleBtn = document.getElementById('reader-lang-toggle-btn');
+  if (!dialog || !body || !isValidExternalUrl(url)) return;
+
+  const reqId = ++activeReaderReqId;
+  let hostLabel = 'Reader';
+  try {
+    hostLabel = new URL(url).hostname.replace(/^www\./i, '');
+  } catch {
+    hostLabel = 'Reader';
+  }
+  if (siteEl) siteEl.textContent = hostLabel;
+  if (timeEl) {
+    timeEl.hidden = true;
+    timeEl.textContent = '';
+  }
+  if (extLink) extLink.href = url;
+  if (langToggleBtn) langToggleBtn.hidden = true;
+
+  const previewText = fallbackPost?.translated_text || fallbackPost?.original_text || '';
+  body.replaceChildren(
+    el('p', { className: 'reader-status-msg', textContent: 'Extracting clean article text…' }),
+    previewText ? el('p', { className: 'reader-paragraph', textContent: previewText }) : null
+  );
+
+  if (!dialog.dataset.bound) {
+    dialog.dataset.bound = 'true';
+    document.getElementById('reader-close-btn')?.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('click', (ev) => {
+      if (ev.target === dialog) dialog.close();
+    });
+  }
+
+  if (!dialog.open) dialog.showModal();
+
+  try {
+    const resp = await fetch('/api/articles/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url,
+        target_language: state.prefs.targetLanguage || 'en',
+        ai_config: state.config,
+      }),
+    });
+    if (reqId !== activeReaderReqId) return;
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson?.detail) detail = errJson.detail;
+      } catch {
+        // Ignore parse failures
+      }
+      throw new Error(detail);
+    }
+    const article = await resp.json();
+    if (reqId !== activeReaderReqId) return;
+    if (siteEl && article.site_name) siteEl.textContent = article.site_name;
+    if (timeEl) {
+      timeEl.hidden = false;
+      timeEl.textContent = `${article.reading_minutes || 1} min read`;
+    }
+    let showOriginal = false;
+    renderReaderArticle(article, showOriginal);
+    if (langToggleBtn) {
+      langToggleBtn.onclick = () => {
+        showOriginal = !showOriginal;
+        renderReaderArticle(article, showOriginal);
+      };
+    }
+  } catch (err) {
+    if (reqId !== activeReaderReqId) return;
+    body.replaceChildren(
+      el('p', {
+        className: 'reader-status-msg',
+        textContent: `Could not extract this page directly (${err.message}). Use Open ↗ to view it on ${hostLabel}.`,
+      }),
+      previewText ? el('p', { className: 'reader-paragraph', textContent: previewText }) : null
+    );
+  }
+}
+
+function applySharedPresetFromUrl() {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('feed');
+    if (!raw) return;
+    const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((raw.length + 3) % 4);
+    const json = decodeURIComponent(escape(atob(padded)));
+    const preset = JSON.parse(json);
+    if (!preset || typeof preset !== 'object') return;
+    const nextPrefs = { ...state.prefs };
+    if (typeof preset.targetLanguage === 'string' && LANGS[preset.targetLanguage]) {
+      nextPrefs.targetLanguage = preset.targetLanguage;
+    }
+    if (['relaxed', 'balanced', 'strict'].includes(preset.strictness)) {
+      nextPrefs.strictness = preset.strictness;
+    }
+    if (Number.isFinite(Number(preset.minFactScore))) {
+      nextPrefs.minFactScore = Math.max(0, Math.min(90, Number(preset.minFactScore)));
+    }
+    if (Array.isArray(preset.platforms) && preset.platforms.length) {
+      nextPrefs.platforms = preset.platforms;
+    }
+    if (Array.isArray(preset.rssFeeds) || preset.rssFeeds === null) {
+      nextPrefs.rssFeeds = preset.rssFeeds;
+    }
+    if (Number.isFinite(Number(preset.autoRefreshSeconds))) {
+      const secs = Number(preset.autoRefreshSeconds);
+      nextPrefs.autoRefresh = secs > 0;
+      if (secs > 0) nextPrefs.autoRefreshSeconds = secs;
+    }
+    savePrefs(nextPrefs);
+    window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash || ''}`);
+    const banner = document.getElementById('status-banner');
+    if (banner) banner.textContent = 'Applied shared Samvad feed preset';
+  } catch {
+    // Ignore malformed share tokens
   }
 }
 
@@ -3700,6 +3981,7 @@ function setupKeyboardShortcuts() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+  applySharedPresetFromUrl();
   await initLocale(state.prefs.targetLanguage);
   setupHeaderLanguage();
   setupTabs();

@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=60">
-  <script type="module" src="/assets/app-native.js?v=60"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=61">
+  <script type="module" src="/assets/app-native.js?v=61"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -562,6 +562,12 @@
                 <div class="global-sites-actions">
                   <button type="button" id="global-sites-all-btn" class="compose-opt-link">All</button>
                   <button type="button" id="global-sites-none-btn" class="compose-opt-link">None</button>
+                  <button type="button" class="compose-opt-link" data-feed-pack="tech">AI &amp; Tech</button>
+                  <button type="button" class="compose-opt-link" data-feed-pack="world">World Desk</button>
+                  <button type="button" class="compose-opt-link" data-feed-pack="science">Science</button>
+                </div>
+                <div class="global-sites-share">
+                  <button type="button" id="copy-feed-preset-btn" class="btn btn-secondary btn-sm">Copy shareable feed link</button>
                 </div>
               </div>
               <div id="global-site-toggles" class="platform-chips profile-platform-chips" aria-label="Global content site connectors"></div>
@@ -628,6 +634,24 @@
         </footer>
       </div>
     </form>
+  </dialog>
+
+  <!-- Native Modal Dialog: Distraction-Free Article Reader -->
+  <dialog id="reader-dialog" class="reader-dialog" closedby="any" aria-label="Full article reader">
+    <div class="reader-sheet">
+      <header class="reader-header">
+        <div class="reader-meta-cluster">
+          <span id="reader-site-label" class="reader-site-pill">Reader</span>
+          <span id="reader-time-label" class="reader-time-label" hidden></span>
+        </div>
+        <div class="reader-header-actions">
+          <button type="button" id="reader-lang-toggle-btn" class="subtle-nav-btn" hidden aria-pressed="false">Original</button>
+          <a id="reader-external-link" class="subtle-nav-btn" href="#" target="_blank" rel="noopener noreferrer">Open ↗</a>
+          <button type="button" id="reader-close-btn" class="flat-icon-btn flat-icon-btn--sm" aria-label="Close reader" autofocus>✕</button>
+        </div>
+      </header>
+      <div id="reader-body" class="reader-body"></div>
+    </div>
   </dialog>
 
   <!-- Native Modal Dialog: In-App Media Lightbox -->

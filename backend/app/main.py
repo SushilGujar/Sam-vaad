@@ -16,6 +16,8 @@ from pydantic import BaseModel, Field
 
 from app.schemas import (
     AIConfig,
+    ArticleExtractRequest,
+    ArticleExtractResponse,
     CommunityNoteRequest,
     ComposeRequest,
     FeedRequest,
@@ -56,6 +58,7 @@ from app.services.oauth import (
     save_direct_token,
 )
 from app.services.pipeline import process_feed
+from app.services.reader import fetch_and_extract_article
 from app.services.store import (
     add_community_note,
     create_user_post,
@@ -141,6 +144,21 @@ async def api_translate(req: TranslateRequest) -> TranslateResponse:
         is_translated=is_tr,
         engine=engine,
     )
+
+
+@app.post("/api/articles/extract", response_model=ArticleExtractResponse)
+async def api_extract_article(req: ArticleExtractRequest) -> ArticleExtractResponse:
+    try:
+        result = await fetch_and_extract_article(
+            url=req.url,
+            target_language=req.target_language,
+            ai_config=req.ai_config,
+        )
+        return ArticleExtractResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not extract article: {exc}") from exc
 
 
 @app.post("/api/settings/status")

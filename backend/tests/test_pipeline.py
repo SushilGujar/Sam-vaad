@@ -632,6 +632,113 @@ class TestVerityFeedPipeline(unittest.TestCase):
             tr_mod._TRANSLATION_CACHE.clear()
             tr_mod._LLM_COOLDOWN_UNTIL.clear()
 
+    def test_multi_angle_alternate_sources_preserved_on_cluster(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev = os.environ.get("SAMVAD_DB_PATH")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "angles.db")
+            try:
+                shared_url = "https://europa.eu/energy/grid-2026-audit"
+                primary = RawPost(
+                    id="angle-rss-1",
+                    platform=Platform.RSS,
+                    author="BBC World",
+                    author_handle="bbc_world",
+                    url=shared_url,
+                    created_at="2026-12-25T10:00:00Z",
+                    text=f"European solar grid output hit 29.1 percent in regional audit {shared_url}",
+                    external_urls=[shared_url],
+                )
+                secondary = RawPost(
+                    id="angle-bsky-1",
+                    platform=Platform.BLUESKY,
+                    author="Energy Watch",
+                    author_handle="@energy.bsky.social",
+                    url="https://bsky.app/profile/energy.bsky.social/post/1",
+                    created_at="2026-12-25T10:15:00Z",
+                    text=f"Grid storage audit shows European solar output reached 29.1 percent with lower curtailment {shared_url}",
+                    external_urls=[shared_url],
+                )
+                res = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            target_language="en",
+                            include_demo=False,
+                            include_live=False,
+                            custom_posts=[primary, secondary],
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                self.assertEqual(len(res.original_posts), 1)
+                self.assertEqual(res.original_posts[0].duplicate_count, 1)
+                self.assertEqual(len(res.original_posts[0].alternate_sources), 1)
+                alt = res.original_posts[0].alternate_sources[0]
+                self.assertEqual(alt.platform, Platform.BLUESKY)
+                self.assertEqual(alt.author, "Energy Watch")
+                self.assertIn("lower curtailment", alt.text)
+            finally:
+                if prev is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev
+
+    def test_article_reader_extracts_clean_content_and_blocks_ssrf(self) -> None:
+        from unittest.mock import patch
+        import httpx
+        from app.services import reader as reader_mod
+
+        client = TestClient(app)
+        for bad_url in ("http://127.0.0.1/admin", "http://169.254.169.254/latest/meta-data"):
+            bad_resp = client.post("/api/articles/extract", json={"url": bad_url, "target_language": "en"})
+            self.assertEqual(bad_resp.status_code, 400)
+
+        class _HtmlResp:
+            def __init__(self, html_text: str) -> None:
+                self.status_code = 200
+                self.headers = {"content-type": "text/html; charset=utf-8"}
+                self.text = html_text
+
+        sample_html = """<!doctype html>
+        <html>
+          <head>
+            <meta property="og:title" content="Deep Fusion Telemetry Report 2026" />
+            <meta property="og:site_name" content="Science Desk" />
+            <meta name="author" content="Dr. Elena Vance" />
+            <script>window.secretTracker = true;</script>
+          </head>
+          <body>
+            <nav>Home | Subscribe | Sign in</nav>
+            <article>
+              <h1>Deep Fusion Telemetry Report 2026</h1>
+              <p>Researchers verified continuous plasma confinement stability across twelve diagnostic runs during December.</p>
+              <p>Open diagnostic datasets and sensor calibrations were released for independent replication across universities.</p>
+            </article>
+            <footer>Copyright 2026 Footer Noise</footer>
+          </body>
+        </html>"""
+
+        async def fake_get_article(self, url, **kwargs):
+            return _HtmlResp(sample_html)
+
+        reader_mod._ARTICLE_CACHE.clear()
+        with (
+            patch("app.services.reader.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]),
+            patch.object(httpx.AsyncClient, "get", fake_get_article),
+        ):
+            ok_resp = client.post(
+                "/api/articles/extract",
+                json={"url": "https://example.org/fusion-report", "target_language": "en"},
+            )
+            self.assertEqual(ok_resp.status_code, 200)
+            payload = ok_resp.json()
+            self.assertEqual(payload["title"], "Deep Fusion Telemetry Report 2026")
+            self.assertEqual(payload["site_name"], "Science Desk")
+            self.assertEqual(payload["byline"], "Dr. Elena Vance")
+            self.assertEqual(len(payload["paragraphs"]), 2)
+            joined = " ".join(payload["paragraphs"])
+            self.assertNotIn("secretTracker", joined)
+            self.assertNotIn("Footer Noise", joined)
+
 
 if __name__ == "__main__":
     unittest.main()

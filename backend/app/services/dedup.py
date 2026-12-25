@@ -149,6 +149,7 @@ class DedupCluster:
     suppressed_reasons: List[str] = field(default_factory=list)
     duplicate_count: int = 0
     member_ids: List[str] = field(default_factory=list)
+    alternate_posts: List[Tuple[RawPost, str, float]] = field(default_factory=list)
 
 
 def deduplicate_posts(
@@ -236,6 +237,7 @@ def deduplicate_posts(
         if matched_cluster is not None:
             matched_cluster.duplicate_count += 1
             matched_cluster.member_ids.append(post.id)
+            matched_cluster.alternate_posts.append((post, match_reason, similarity))
             if post.comments:
                 seen_cids = {c.id for c in matched_cluster.canonical_post.comments}
                 for c in post.comments:

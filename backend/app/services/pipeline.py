@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Dict, List
 
 from app.schemas import (
+    AlternateSource,
     CommunityNote,
     FeedRequest,
     FeedResponse,
@@ -47,7 +48,7 @@ from app.services.connectors import (
     get_curated_demo_posts,
     parse_raw_paste_text,
 )
-from app.services.dedup import deduplicate_posts
+from app.services.dedup import canonicalize_text, deduplicate_posts
 from app.services.fact_scorer import (
     finalize_tier,
     refine_fact_score_with_llm,
@@ -578,6 +579,48 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
                 await asyncio.gather(*[_translate_comment(c) for c in post.comments[:6]])
             )
 
+        async def _build_alt(alt_tuple: tuple) -> Optional[AlternateSource]:
+            ap, reason_str, sim = alt_tuple
+            raw_snippet = (canonicalize_text(ap.text) or ap.text or "").strip()[:320]
+            if not raw_snippet:
+                return None
+            tr_snippet, _, did_tr, _ = await translate_text(
+                text=raw_snippet,
+                target_language=req.target_language,
+                source_language=ap.language,
+                ai_config=req.ai_config,
+            )
+            return AlternateSource(
+                id=ap.id,
+                platform=ap.platform,
+                author=ap.author,
+                author_handle=ap.author_handle,
+                url=ap.url,
+                text=tr_snippet if did_tr else raw_snippet,
+                reason=reason_str,
+                similarity_score=sim,
+            )
+
+        seen_alt_keys: set[tuple[str, str]] = {
+            (post.platform.value, (post.author_handle or post.author).strip().lower())
+        }
+        unique_alt_tuples = []
+        for alt_tuple in getattr(cl, "alternate_posts", []):
+            ap = alt_tuple[0]
+            alt_key = (ap.platform.value, (ap.author_handle or ap.author).strip().lower())
+            if alt_key in seen_alt_keys:
+                continue
+            seen_alt_keys.add(alt_key)
+            unique_alt_tuples.append(alt_tuple)
+            if len(unique_alt_tuples) >= 6:
+                break
+        alt_results = (
+            await asyncio.gather(*[_build_alt(t) for t in unique_alt_tuples])
+            if unique_alt_tuples
+            else []
+        )
+        alternate_sources = [a for a in alt_results if a is not None]
+
         return ProcessedPost(
             id=post.id,
             platform=post.platform,
@@ -597,6 +640,7 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             duplicate_count=cl.duplicate_count,
             suppressed_platforms=sorted(cl.suppressed_platforms),
             suppressed_reasons=cl.suppressed_reasons,
+            alternate_sources=alternate_sources,
             signal_score=ne.signal_score,
             noise_flags=ne.flags,
             fact_score=score,
