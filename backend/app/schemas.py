@@ -324,3 +324,25 @@ class DigestResponse(BaseModel):
     total_stories: int = 0
     corroborated_count: int = 0
     target_language: str = "en"
+
+
+class ConnectorFetchRequest(BaseModel):
+    url: str
+
+
+class ConnectorFetchResponse(BaseModel):
+    url: str
+    content_type: str = ""
+    body: str
+
+
+class ConnectorResolveRequest(BaseModel):
+    input: str
+    kind: str = "auto"
+
+
+class ConnectorResolveResponse(BaseModel):
+    feed_url: str
+    title: str
+    kind: str
+    site_url: str = ""

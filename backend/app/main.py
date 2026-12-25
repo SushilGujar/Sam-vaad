@@ -20,6 +20,10 @@ from app.schemas import (
     ArticleExtractResponse,
     CommunityNoteRequest,
     ComposeRequest,
+    ConnectorFetchRequest,
+    ConnectorFetchResponse,
+    ConnectorResolveRequest,
+    ConnectorResolveResponse,
     DigestRequest,
     DigestResponse,
     FeedRequest,
@@ -46,7 +50,11 @@ from app.services.admin import (
     verify_admin_password,
     verify_session_token,
 )
-from app.services.connectors import get_curated_demo_posts, get_global_content_sites
+from app.services.connectors import (
+    get_curated_demo_posts,
+    get_global_content_sites,
+    resolve_connector_source,
+)
 from app.services.dedup import canonicalize_text, deduplicate_posts
 from app.services.fact_scorer import score_factuality_deterministic
 from app.services.noise_filter import evaluate_noise
@@ -61,7 +69,7 @@ from app.services.oauth import (
 )
 from app.services.digest import build_signal_digest
 from app.services.pipeline import process_feed
-from app.services.reader import fetch_and_extract_article
+from app.services.reader import fetch_and_extract_article, fetch_public_text_resource
 from app.services.store import (
     add_community_note,
     create_user_post,
@@ -173,6 +181,28 @@ async def api_feed_digest(req: DigestRequest) -> DigestResponse:
         ai_config=req.ai_config,
     )
     return DigestResponse(**result)
+
+
+@app.post("/api/connectors/fetch", response_model=ConnectorFetchResponse)
+async def api_connectors_proxy_fetch(req: ConnectorFetchRequest) -> ConnectorFetchResponse:
+    try:
+        final_url, ctype, body = await fetch_public_text_resource(req.url, allow_json=True)
+        return ConnectorFetchResponse(url=final_url, content_type=ctype, body=body)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Connector fetch failed: {exc}") from exc
+
+
+@app.post("/api/connectors/resolve", response_model=ConnectorResolveResponse)
+async def api_connectors_resolve(req: ConnectorResolveRequest) -> ConnectorResolveResponse:
+    try:
+        resolved = await resolve_connector_source(req.input, kind=req.kind)
+        return ConnectorResolveResponse(**resolved)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not resolve source: {exc}") from exc
 
 
 @app.post("/api/settings/status")

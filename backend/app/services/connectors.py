@@ -1025,6 +1025,7 @@ def _extract_rss_media(elem: ET.Element, alt: str = "") -> List[Dict[str, Any]]:
     media: List[Dict[str, Any]] = []
     seen: set[str] = set()
     img_exts = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+    audio_exts = (".mp3", ".m4a", ".ogg", ".opus", ".aac", ".wav")
     for child in elem.iter():
         local_tag = child.tag.split("}")[-1].lower()
         if local_tag not in {"content", "thumbnail", "enclosure"}:
@@ -1035,18 +1036,14 @@ def _extract_rss_media(elem: ET.Element, alt: str = "") -> List[Dict[str, Any]]:
         mime = (child.attrib.get("type") or "").lower()
         medium = (child.attrib.get("medium") or "").lower()
         path_lower = url.split("?")[0].lower()
-        is_image = (
-            local_tag == "thumbnail"
-            or medium == "image"
-            or mime.startswith("image/")
-            or path_lower.endswith(img_exts)
-        )
-        if not is_image:
+        if local_tag == "thumbnail" or medium == "image" or mime.startswith("image/") or path_lower.endswith(img_exts):
+            seen.add(url)
+            media.append({"type": "image", "url": url, "alt": alt})
             continue
-        seen.add(url)
-        media.append({"type": "image", "url": url, "alt": alt})
-        break
-    return media
+        if medium == "audio" or mime.startswith("audio/") or path_lower.endswith(audio_exts):
+            seen.add(url)
+            media.append({"type": "audio", "url": url, "alt": alt})
+    return media[:2]
 
 
 def _parse_xml_feed_items(
@@ -1107,7 +1104,7 @@ def _parse_xml_feed_items(
                     likes=points,
                     replies=comments_cnt,
                     views=0,
-                    media_type="image" if rss_media else "text",
+                    media_type=rss_media[0]["type"] if len(rss_media) == 1 else ("mixed" if rss_media else "text"),
                     metadata=meta,
                 )
             )
@@ -1173,7 +1170,7 @@ def _parse_xml_feed_items(
                 created_at=created_at,
                 text=text[:1200],
                 external_urls=ext_urls,
-                media_type="image" if atom_media else "text",
+                media_type=atom_media[0]["type"] if len(atom_media) == 1 else ("mixed" if atom_media else "text"),
                 metadata=atom_meta,
             )
         )
@@ -1332,6 +1329,143 @@ async def fetch_rss_posts_with_status(
 async def fetch_rss_posts(feed_url: str = "https://hnrss.org/frontpage", limit: int = 6) -> List[RawPost]:
     posts, _ = await fetch_rss_posts_with_status([feed_url], limit=limit)
     return posts
+
+
+async def resolve_connector_source(raw_input: str, kind: str = "auto") -> Dict[str, str]:
+    """
+    Resolve a human-friendly YouTube channel, Substack publication, podcast URL,
+    or website address into a concrete public RSS/Atom/JSON feed URL.
+    """
+    import json as _json
+    from urllib.parse import urljoin, urlsplit
+    from app.services.reader import fetch_public_text_resource
+
+    val = (raw_input or "").strip()
+    if not val:
+        raise ValueError("Enter a URL or @handle to connect")
+    k = (kind or "auto").strip().lower()
+
+    # Substack handle shorthand (e.g. "simonwillison" or "@platformer" or "astral.substack.com")
+    if k == "substack" and not val.startswith(("http://", "https://")):
+        slug = val.lstrip("@").strip().rstrip("/")
+        if "." in slug:
+            return {
+                "feed_url": f"https://{slug}/feed",
+                "title": slug.split(".")[0].title(),
+                "kind": "substack",
+                "site_url": f"https://{slug}",
+            }
+        return {
+            "feed_url": f"https://{slug}.substack.com/feed",
+            "title": slug.title(),
+            "kind": "substack",
+            "site_url": f"https://{slug}.substack.com",
+        }
+
+    # YouTube handle shorthand (e.g. "@3blue1brown")
+    if k == "youtube" and not val.startswith(("http://", "https://")):
+        handle = val if val.startswith("@") else f"@{val}"
+        val = f"https://www.youtube.com/{handle}"
+
+    if not val.startswith(("http://", "https://")):
+        val = f"https://{val}"
+
+    parsed = urlsplit(val)
+    host = (parsed.hostname or "").lower()
+
+    # Direct YouTube channel ID URL
+    if "youtube.com" in host or "youtu.be" in host:
+        m_cid = re.search(r"/channel/(UC[\w-]+)", parsed.path)
+        if m_cid:
+            cid = m_cid.group(1)
+            return {
+                "feed_url": f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}",
+                "title": f"YouTube ({cid[:10]}…)",
+                "kind": "youtube",
+                "site_url": val,
+            }
+        final_url, _, body = await fetch_public_text_resource(val)
+        m_chan = re.search(r'"(?:channelId|externalId)"\s*:\s*"(UC[\w-]+)"', body) or re.search(
+            r"youtube\.com/channel/(UC[\w-]+)", body
+        )
+        if not m_chan:
+            raise ValueError("Could not find a YouTube channel ID at that URL")
+        cid = m_chan.group(1)
+        soup = BeautifulSoup(body, "html.parser")
+        title = (soup.title.get_text(" ", strip=True) if soup.title else "").replace(" - YouTube", "").strip()
+        return {
+            "feed_url": f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}",
+            "title": title or parsed.path.strip("/") or "YouTube Channel",
+            "kind": "youtube",
+            "site_url": final_url,
+        }
+
+    # Substack full URL
+    if "substack.com" in host:
+        base = f"{parsed.scheme}://{parsed.netloc}"
+        feed_url = val if parsed.path.rstrip("/").endswith("/feed") else f"{base}/feed"
+        return {
+            "feed_url": feed_url,
+            "title": host.split(".")[0].title(),
+            "kind": "substack",
+            "site_url": base,
+        }
+
+    # Apple Podcasts show URL -> official iTunes lookup
+    if "podcasts.apple.com" in host:
+        m_pod = re.search(r"/id(\d+)", parsed.path)
+        if m_pod:
+            _, _, lookup_body = await fetch_public_text_resource(
+                f"https://itunes.apple.com/lookup?id={m_pod.group(1)}"
+            )
+            data = _json.loads(lookup_body)
+            results = data.get("results") or []
+            if results and results[0].get("feedUrl"):
+                return {
+                    "feed_url": str(results[0]["feedUrl"]),
+                    "title": str(results[0].get("collectionName") or "Podcast"),
+                    "kind": "podcast",
+                    "site_url": val,
+                }
+
+    # Direct feed or HTML auto-discovery
+    final_url, ctype, body = await fetch_public_text_resource(val)
+    stripped = body.lstrip()
+    if (
+        "xml" in ctype
+        or "rss" in ctype
+        or "atom" in ctype
+        or stripped.startswith(("<?xml", "<rss", "<feed"))
+    ):
+        detected_kind = "podcast" if (k == "podcast" or "<enclosure" in body[:12000] and "audio/" in body[:12000]) else (k if k != "auto" else "rss")
+        title_guess = ""
+        try:
+            root = ET.fromstring(body)
+            title_guess = (root.findtext(".//channel/title") or root.findtext(".//{http://www.w3.org/2005/Atom}title") or "").strip()
+        except Exception:
+            pass
+        return {
+            "feed_url": final_url,
+            "title": title_guess or host,
+            "kind": detected_kind,
+            "site_url": final_url,
+        }
+
+    if "json" in ctype or stripped.startswith("{"):
+        return {"feed_url": final_url, "title": host, "kind": "rss", "site_url": final_url}
+
+    soup = BeautifulSoup(body, "html.parser")
+    alt_link = soup.find(
+        "link",
+        attrs={"rel": lambda r: r and "alternate" in (r if isinstance(r, list) else str(r).split())},
+        type=lambda t: t and any(tok in t.lower() for tok in ("rss", "atom", "feed+json", "xml")),
+    )
+    if alt_link and alt_link.get("href"):
+        feed_url = urljoin(final_url, str(alt_link["href"]).strip())
+        title = (alt_link.get("title") or (soup.title.get_text(" ", strip=True) if soup.title else "") or host).strip()
+        return {"feed_url": feed_url, "title": title[:120], "kind": k if k != "auto" else "rss", "site_url": final_url}
+
+    raise ValueError(f"No RSS/Atom/JSON feed auto-discovered at {host}. Try passing the direct feed URL or use a custom JS connector.")
 
 
 def _graph_error_detail(resp: httpx.Response, prefix: str) -> str:

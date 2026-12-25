@@ -5024,6 +5024,105 @@
     line-height: 1.45;
   }
 
+  /* Pluggable JS Connector SDK */
+  .sdk-add-box {
+    display: grid;
+    gap: 0.65rem;
+  }
+  .sdk-quick-add {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    align-items: center;
+  }
+  .sdk-kind-select {
+    max-inline-size: 11.5rem;
+    flex: 0 0 auto;
+  }
+  .sdk-input {
+    flex: 1 1 12rem;
+    min-inline-size: 0;
+    padding: 0.45rem 0.7rem;
+    border-radius: 0.65rem;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.84rem;
+  }
+  .sdk-status-msg {
+    margin: 0;
+    min-block-size: 1rem;
+  }
+  .sdk-connectors-list {
+    display: grid;
+    gap: 0.45rem;
+  }
+  .sdk-connector-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    padding: 0.5rem 0.7rem;
+    border-radius: 0.7rem;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+  }
+  .sdk-connector-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-inline-size: 0;
+    font-size: 0.84rem;
+  }
+  .sdk-kind-pill {
+    font-size: 0.68rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    padding: 0.1rem 0.42rem;
+    border-radius: 999px;
+    background: color-mix(in oklab, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .sdk-connector-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+  }
+  .sdk-script-editor {
+    display: grid;
+    gap: 0.55rem;
+    padding: 0.75rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+  }
+  .sdk-script-editor[hidden] {
+    display: none;
+  }
+  .sdk-editor-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+  .sdk-script-editor input,
+  .sdk-script-editor textarea {
+    inline-size: 100%;
+    padding: 0.45rem 0.65rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.82rem;
+  }
+  .sdk-script-editor textarea {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    line-height: 1.45;
+    resize: vertical;
+  }
+
   @media (max-width: 600px) {
     dialog.compose-sheet {
       inline-size: 100vw;

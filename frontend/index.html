@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=62">
-  <script type="module" src="/assets/app-native.js?v=65"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=63">
+  <script type="module" src="/assets/app-native.js?v=66"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -572,6 +572,47 @@
                 </div>
               </div>
               <div id="global-site-toggles" class="platform-chips profile-platform-chips" aria-label="Global content site connectors"></div>
+            </div>
+
+            <div class="settings-block" id="sdk-connectors-section">
+              <div class="settings-block__meta">
+                <h3 class="settings-block__title">Pluggable Connectors &amp; JS SDK <span id="sdk-connectors-count" class="pill-count">0</span></h3>
+                <p class="settings-block__desc">Add YouTube channels, Substacks, podcasts, or niche sites—or write sandboxed JavaScript plugins via the Samvad Connector SDK.</p>
+                <div class="global-sites-actions">
+                  <button type="button" id="sdk-new-script-btn" class="compose-opt-link">+ Write JS Connector</button>
+                  <button type="button" id="sdk-import-btn" class="compose-opt-link">Import JSON</button>
+                  <input type="file" id="sdk-import-file" accept=".json,application/json" hidden>
+                </div>
+              </div>
+              <div class="sdk-add-box">
+                <div class="sdk-quick-add">
+                  <select id="sdk-kind-select" class="compact-select sdk-kind-select" aria-label="Connector source type">
+                    <option value="auto">Auto-detect URL</option>
+                    <option value="youtube">YouTube Channel</option>
+                    <option value="substack">Substack</option>
+                    <option value="podcast">Podcast RSS / Apple</option>
+                    <option value="rss">Niche Site / JSON / RSS</option>
+                  </select>
+                  <input id="sdk-input" type="text" class="sdk-input" placeholder="@veritasium, name.substack.com, or feed URL…">
+                  <button type="button" id="sdk-add-btn" class="btn btn-secondary btn-sm">Add</button>
+                </div>
+                <p id="sdk-status-msg" class="conversation-tip sdk-status-msg" aria-live="polite"></p>
+                <div id="sdk-connectors-list" class="sdk-connectors-list"></div>
+
+                <div id="sdk-script-editor" class="sdk-script-editor" hidden>
+                  <div class="sdk-editor-grid">
+                    <input id="sdk-script-name" type="text" placeholder="Connector name (e.g. Veritasium)">
+                    <input id="sdk-script-topic" type="text" placeholder="Topic tag (e.g. Science)">
+                  </div>
+                  <input id="sdk-script-url" type="url" placeholder="Target feed or JSON/HTML URL (ctx.config.feedUrl)">
+                  <textarea id="sdk-script-code" rows="9" spellcheck="false" aria-label="JavaScript Connector SDK code"></textarea>
+                  <div class="dialog-actions">
+                    <button type="button" id="sdk-script-cancel-btn" class="btn btn-secondary btn-sm">Cancel</button>
+                    <button type="button" id="sdk-script-test-btn" class="btn btn-secondary btn-sm">Test in Sandbox</button>
+                    <button type="button" id="sdk-script-save-btn" class="btn btn-primary btn-sm">Save Connector</button>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
 

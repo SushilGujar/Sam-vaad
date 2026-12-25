@@ -1242,6 +1242,71 @@ class TestConnectors(unittest.TestCase):
         self.assertEqual(len(feed_resp.original_posts), 1)
         self.assertEqual(feed_resp.original_posts[0].author, "NASA")
 
+    def test_podcast_audio_enclosure_and_resolve_youtube_substack_ssrf(self) -> None:
+        podcast_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <rss version="2.0"><channel><item>
+          <title>Episode 42: Distributed Systems</title>
+          <link>https://example.org/pod/42</link>
+          <description>Deep dive into replication protocols.</description>
+          <enclosure url="https://cdn.example.org/ep42.mp3" type="audio/mpeg" />
+        </item></channel></rss>"""
+        items = _parse_xml_feed_items(podcast_xml, platform=Platform.RSS, default_author="Tech Podcast", limit=2)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].media_type, "audio")
+        self.assertEqual(items[0].metadata["media"][0]["type"], "audio")
+        self.assertEqual(items[0].metadata["media"][0]["url"], "https://cdn.example.org/ep42.mp3")
+
+        client = TestClient(app)
+
+        # Substack shorthand resolution
+        sub_res = client.post("/api/connectors/resolve", json={"input": "simonwillison", "kind": "substack"})
+        self.assertEqual(sub_res.status_code, 200)
+        self.assertEqual(sub_res.json()["feed_url"], "https://simonwillison.substack.com/feed")
+        self.assertEqual(sub_res.json()["kind"], "substack")
+
+        # Direct YouTube channel ID resolution
+        yt_res = client.post(
+            "/api/connectors/resolve",
+            json={"input": "https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw", "kind": "youtube"},
+        )
+        self.assertEqual(yt_res.status_code, 200)
+        self.assertEqual(
+            yt_res.json()["feed_url"],
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+        )
+
+        # SSRF protection on proxy fetch
+        bad_fetch = client.post("/api/connectors/fetch", json={"url": "http://127.0.0.1/secret.xml"})
+        self.assertEqual(bad_fetch.status_code, 400)
+
+        # HTML auto-discovery for niche blogs/sites
+        class _DiscoveryResp:
+            def __init__(self, ctype: str, text: str) -> None:
+                self.status_code = 200
+                self.headers = {"content-type": ctype}
+                self.text = text
+
+        html_page = """<html><head>
+          <title>Indie Engineering Blog</title>
+          <link rel="alternate" type="application/rss+xml" title="Indie Feed" href="/rss.xml" />
+        </head><body></body></html>"""
+
+        async def fake_site_get(self, url, **kwargs):
+            return _DiscoveryResp("text/html; charset=utf-8", html_page)
+
+        with (
+            patch("app.services.reader.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]),
+            patch.object(httpx.AsyncClient, "get", fake_site_get),
+        ):
+            niche_res = client.post("/api/connectors/resolve", json={"input": "https://example.org/", "kind": "auto"})
+            self.assertEqual(niche_res.status_code, 200)
+            self.assertEqual(niche_res.json()["feed_url"], "https://example.org/rss.xml")
+            self.assertEqual(niche_res.json()["title"], "Indie Feed")
+
+            proxy_res = client.post("/api/connectors/fetch", json={"url": "https://example.org/rss.xml"})
+            self.assertEqual(proxy_res.status_code, 200)
+            self.assertIn("Indie Feed", proxy_res.json()["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

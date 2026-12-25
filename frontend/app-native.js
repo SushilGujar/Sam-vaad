@@ -1,4 +1,14 @@
 import { getLocale, initLocale, setLocale, t } from './i18n.js?v=31';
+import {
+  STARTER_CONNECTOR_CODE,
+  createConnectorRecord,
+  fetchAllCustomConnectorPosts,
+  invalidateConnectorCache,
+  loadCustomConnectors,
+  resolveAndAddConnector,
+  runConnectorInSandbox,
+  saveCustomConnectors,
+} from './connector-sdk.js?v=1';
 
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
@@ -1052,6 +1062,9 @@ async function loadFeed({ background = false } = {}) {
   autoRefreshBtn?.classList.add('is-syncing');
 
   try {
+    const customSdkRes = p.includeLive
+      ? await fetchAllCustomConnectorPosts({ force: !background })
+      : { posts: [], statusById: {} };
     const bodyPayload = {
       query: state.searchQuery || p.query || '',
       platforms: p.platforms,
@@ -1060,6 +1073,7 @@ async function loadFeed({ background = false } = {}) {
       min_fact_score: p.minFactScore,
       include_demo: p.includeDemo,
       include_live: p.includeLive,
+      custom_posts: customSdkRes.posts || [],
       ai_config: state.config,
     };
     if (Array.isArray(p.rssFeeds)) {
@@ -3309,6 +3323,220 @@ function scheduleAutoRefresh() {
   }
 }
 
+function setupCustomSdkConnectorsUI() {
+  const section = document.getElementById('sdk-connectors-section');
+  if (!section || section.dataset.bound) return;
+  section.dataset.bound = 'true';
+
+  const listEl = document.getElementById('sdk-connectors-list');
+  const countEl = document.getElementById('sdk-connectors-count');
+  const statusEl = document.getElementById('sdk-status-msg');
+  const kindSel = document.getElementById('sdk-kind-select');
+  const inputEl = document.getElementById('sdk-input');
+  const addBtn = document.getElementById('sdk-add-btn');
+
+  const newScriptBtn = document.getElementById('sdk-new-script-btn');
+  const importBtn = document.getElementById('sdk-import-btn');
+  const importFile = document.getElementById('sdk-import-file');
+
+  const editor = document.getElementById('sdk-script-editor');
+  const nameInput = document.getElementById('sdk-script-name');
+  const topicInput = document.getElementById('sdk-script-topic');
+  const urlInput = document.getElementById('sdk-script-url');
+  const codeArea = document.getElementById('sdk-script-code');
+  const cancelScriptBtn = document.getElementById('sdk-script-cancel-btn');
+  const testScriptBtn = document.getElementById('sdk-script-test-btn');
+  const saveScriptBtn = document.getElementById('sdk-script-save-btn');
+
+  let editingId = null;
+
+  const setStatus = (msg) => {
+    if (statusEl) statusEl.textContent = msg || '';
+  };
+
+  const renderList = () => {
+    const items = loadCustomConnectors();
+    if (countEl) countEl.textContent = String(items.length);
+    if (!listEl) return;
+    if (!items.length) {
+      listEl.replaceChildren();
+      return;
+    }
+    listEl.replaceChildren(
+      ...items.map((conn) => {
+        const chk = el('input', {
+          type: 'checkbox',
+          checked: conn.enabled !== false,
+          'aria-label': `Toggle ${conn.name}`,
+        });
+        chk.addEventListener('change', () => {
+          const all = loadCustomConnectors().map((c) => (c.id === conn.id ? { ...c, enabled: chk.checked } : c));
+          saveCustomConnectors(all);
+          invalidateConnectorCache(conn.id);
+        });
+
+        const editBtn = el('button', { type: 'button', className: 'compose-opt-link', textContent: 'Edit JS' });
+        editBtn.addEventListener('click', () => {
+          editingId = conn.id;
+          if (nameInput) nameInput.value = conn.name || '';
+          if (topicInput) topicInput.value = conn.topic || '';
+          if (urlInput) urlInput.value = conn.feedUrl || '';
+          if (codeArea) codeArea.value = conn.code || STARTER_CONNECTOR_CODE;
+          if (editor) editor.hidden = false;
+        });
+
+        const exportBtn = el('button', { type: 'button', className: 'compose-opt-link', textContent: 'Export' });
+        exportBtn.addEventListener('click', () => {
+          const blob = new Blob([JSON.stringify(conn, null, 2)], { type: 'application/json' });
+          const dl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = dl;
+          a.download = `${(conn.name || 'samvad-connector').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(dl), 1000);
+        });
+
+        const delBtn = el('button', { type: 'button', className: 'compose-opt-link', textContent: 'Remove' });
+        delBtn.addEventListener('click', () => {
+          const next = loadCustomConnectors().filter((c) => c.id !== conn.id);
+          saveCustomConnectors(next);
+          invalidateConnectorCache(conn.id);
+          renderList();
+          setStatus(`Removed ${conn.name}`);
+        });
+
+        let hostText = '';
+        try {
+          if (conn.feedUrl) hostText = new URL(conn.feedUrl).hostname.replace(/^www\./i, '');
+        } catch {
+          hostText = '';
+        }
+
+        return el('div', { className: 'sdk-connector-row' }, [
+          el('div', { className: 'sdk-connector-meta' }, [
+            chk,
+            el('span', { className: 'sdk-kind-pill', textContent: conn.kind || 'sdk' }),
+            el('strong', { textContent: conn.name }),
+            hostText ? el('span', { className: 'story-meta-stat', textContent: hostText }) : null,
+          ]),
+          el('div', { className: 'sdk-connector-actions' }, [editBtn, exportBtn, delBtn]),
+        ]);
+      })
+    );
+  };
+
+  addBtn?.addEventListener('click', async () => {
+    const raw = (inputEl?.value || '').trim();
+    const kind = kindSel?.value || 'auto';
+    if (!raw) {
+      setStatus('Enter a YouTube @handle, Substack name, podcast URL, or site address.');
+      return;
+    }
+    addBtn.disabled = true;
+    setStatus('Discovering feed & testing in sandbox…');
+    try {
+      const rec = await resolveAndAddConnector(raw, kind);
+      const previewItems = await runConnectorInSandbox(rec);
+      const existing = loadCustomConnectors();
+      saveCustomConnectors([rec, ...existing]);
+      invalidateConnectorCache();
+      if (inputEl) inputEl.value = '';
+      renderList();
+      setStatus(`Added ${rec.name} (${rec.kind}) — pulled ${previewItems.length} item${previewItems.length === 1 ? '' : 's'} ✓`);
+    } catch (err) {
+      setStatus(`Could not add source: ${err.message}`);
+    } finally {
+      addBtn.disabled = false;
+    }
+  });
+
+  newScriptBtn?.addEventListener('click', () => {
+    editingId = null;
+    if (nameInput) nameInput.value = '';
+    if (topicInput) topicInput.value = '';
+    if (urlInput) urlInput.value = '';
+    if (codeArea) codeArea.value = STARTER_CONNECTOR_CODE;
+    if (editor) editor.hidden = !editor.hidden;
+  });
+
+  cancelScriptBtn?.addEventListener('click', () => {
+    editingId = null;
+    if (editor) editor.hidden = true;
+  });
+
+  const draftFromEditor = () =>
+    createConnectorRecord({
+      id: editingId || undefined,
+      name: nameInput?.value || 'Custom JS Source',
+      kind: 'script',
+      feedUrl: urlInput?.value || '',
+      topic: topicInput?.value || 'Custom',
+      code: codeArea?.value || STARTER_CONNECTOR_CODE,
+      enabled: true,
+    });
+
+  testScriptBtn?.addEventListener('click', async () => {
+    testScriptBtn.disabled = true;
+    setStatus('Running JS connector inside isolated Web Worker…');
+    try {
+      const items = await runConnectorInSandbox(draftFromEditor());
+      const firstTitle = items[0]?.text?.split('\n')[0]?.slice(0, 70) || '';
+      setStatus(
+        items.length
+          ? `Sandbox OK: returned ${items.length} item${items.length === 1 ? '' : 's'} (e.g. "${firstTitle}")`
+          : 'Sandbox ran cleanly with 0 items returned.'
+      );
+    } catch (err) {
+      setStatus(`Sandbox error: ${err.message}`);
+    } finally {
+      testScriptBtn.disabled = false;
+    }
+  });
+
+  saveScriptBtn?.addEventListener('click', async () => {
+    const rec = draftFromEditor();
+    if (!rec.name) {
+      setStatus('Connector name is required.');
+      return;
+    }
+    const existing = loadCustomConnectors();
+    const updated = editingId
+      ? existing.map((c) => (c.id === editingId ? rec : c))
+      : [rec, ...existing];
+    saveCustomConnectors(updated);
+    invalidateConnectorCache();
+    editingId = null;
+    if (editor) editor.hidden = true;
+    renderList();
+    setStatus(`Saved JS connector "${rec.name}" ✓`);
+  });
+
+  importBtn?.addEventListener('click', () => importFile?.click());
+  importFile?.addEventListener('change', async (ev) => {
+    const f = ev.target.files?.[0];
+    if (!f) return;
+    try {
+      const text = await f.text();
+      const parsed = JSON.parse(text);
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const imported = list
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => createConnectorRecord(x));
+      if (!imported.length) throw new Error('No valid connector definitions found');
+      saveCustomConnectors([...imported, ...loadCustomConnectors()]);
+      invalidateConnectorCache();
+      renderList();
+      setStatus(`Imported ${imported.length} connector${imported.length === 1 ? '' : 's'} ✓`);
+    } catch (err) {
+      setStatus(`Import failed: ${err.message}`);
+    } finally {
+      importFile.value = '';
+    }
+  });
+
+  renderList();
+}
+
 function renderGlobalSiteToggles(sites) {
   if (!Array.isArray(sites) || !sites.length) return;
   state.globalSitesCatalog = sites;
@@ -4163,6 +4391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupSubtleFeedNav();
   setupMediaLightbox();
   setupKeyboardShortcuts();
+  setupCustomSdkConnectorsUI();
 
   document.addEventListener('pointerdown', (e) => {
     if (activeActionsCard && !activeActionsCard.contains(e.target)) {

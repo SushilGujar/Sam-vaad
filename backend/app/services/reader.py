@@ -198,9 +198,15 @@ def extract_article_from_html(html_text: str, source_url: str) -> Dict[str, Any]
     }
 
 
-async def _fetch_public_html(url: str) -> Tuple[str, str]:
+async def fetch_public_text_resource(url: str, *, allow_json: bool = True) -> Tuple[str, str, str]:
+    """Fetch a public HTML, XML/RSS/Atom, plain-text, or JSON resource safely with redirect SSRF checks."""
     current = validate_public_http_url(url)
-    async with httpx.AsyncClient(timeout=8.0, headers=_READER_HEADERS, follow_redirects=False) as client:
+    allowed_tokens = ("html", "xml", "rss", "atom", "text", "json") if allow_json else ("html", "xml", "text")
+    headers = {
+        **_READER_HEADERS,
+        "Accept": "application/rss+xml, application/atom+xml, application/feed+json, application/json, text/html, application/xml, text/xml;q=0.9, */*;q=0.8",
+    }
+    async with httpx.AsyncClient(timeout=8.0, headers=headers, follow_redirects=False) as client:
         for _ in range(5):
             resp = await client.get(current)
             if resp.status_code in {301, 302, 303, 307, 308}:
@@ -212,10 +218,15 @@ async def _fetch_public_html(url: str) -> Tuple[str, str]:
             if resp.status_code != 200:
                 raise RuntimeError(f"Upstream returned HTTP {resp.status_code}")
             ctype = (resp.headers.get("content-type") or "").lower()
-            if ctype and "html" not in ctype and "xml" not in ctype and "text" not in ctype:
-                raise ValueError("Target URL is not a readable web article")
-            return current, resp.text[:_MAX_HTML_BYTES]
-    raise RuntimeError("Too many redirects while fetching article")
+            if ctype and not any(tok in ctype for tok in allowed_tokens):
+                raise ValueError("Target URL is not a readable web feed or document")
+            return current, ctype, resp.text[:_MAX_HTML_BYTES]
+    raise RuntimeError("Too many redirects while fetching resource")
+
+
+async def _fetch_public_html(url: str) -> Tuple[str, str]:
+    final_url, _, text = await fetch_public_text_resource(url, allow_json=False)
+    return final_url, text
 
 
 async def fetch_and_extract_article(
