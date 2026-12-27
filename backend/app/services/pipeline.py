@@ -78,6 +78,8 @@ def normalize_media(post: RawPost) -> tuple[str, List[Dict[str, object]]]:
             for extra_key in ("title", "description", "domain"):
                 if item.get(extra_key):
                     norm_item[extra_key] = str(item[extra_key])
+            if item.get("loop"):
+                norm_item["loop"] = True
             media.append(norm_item)
 
     direct_url = metadata.get("media_url") or metadata.get("image_url") or metadata.get("video_url") or metadata.get("audio_url")

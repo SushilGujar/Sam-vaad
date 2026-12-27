@@ -1301,7 +1301,17 @@
     border-radius: 0.75rem;
   }
   .post-media__video {
+    block-size: auto;
     max-block-size: 24rem;
+    background: #000;
+  }
+  .post-media__embed {
+    display: block;
+    inline-size: 100%;
+    aspect-ratio: 16 / 9;
+    max-block-size: 24rem;
+    border: 0;
+    border-radius: 0.75rem;
     background: #000;
   }
 

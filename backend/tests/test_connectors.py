@@ -229,6 +229,94 @@ class TestConnectors(unittest.TestCase):
         self.assertEqual(m_posts[0].media_type, "image")
         self.assertIn("https://esa.int/report", m_posts[0].external_urls)
 
+    def test_video_extraction_for_bluesky_mastodon_gifv_and_reddit_hls(self) -> None:
+        async def fake_bsky_video(self, url, params=None, headers=None):
+            return _FakeResp(200, {
+                "feed": [{
+                    "post": {
+                        "uri": "at://did:plc:999/app.bsky.feed.post/vid1",
+                        "author": {"handle": "vidlab.bsky.social", "displayName": "VidLab"},
+                        "record": {"text": "Cryogenic plume test captured at 1000fps."},
+                        "embed": {
+                            "$type": "app.bsky.embed.video#view",
+                            "playlist": "https://video.cdn.bsky.app/hls/did:plc:999/vid1/playlist.m3u8",
+                            "thumbnail": "https://video.cdn.bsky.app/hls/did:plc:999/vid1/thumbnail.jpg",
+                            "alt": "Cryogenic plume clip",
+                        },
+                        "likeCount": 14,
+                    },
+                }]
+            })
+
+        with patch.object(httpx.AsyncClient, "get", fake_bsky_video):
+            b_posts, _ = asyncio.run(fetch_bluesky_posts_with_status(""))
+        self.assertEqual(b_posts[0].media_type, "video")
+        self.assertEqual(b_posts[0].metadata["media"][0]["url"], "https://video.cdn.bsky.app/hls/did:plc:999/vid1/playlist.m3u8")
+
+        async def fake_masto_gifv(self, url, params=None, headers=None):
+            return _FakeResp(200, [
+                {
+                    "id": "gifv-1",
+                    "content": "<p>Fluid simulation loop</p>",
+                    "account": {"acct": "simlab", "display_name": "SimLab"},
+                    "url": "https://mastodon.social/@simlab/gifv-1",
+                    "media_attachments": [
+                        {
+                            "type": "gifv",
+                            "url": "https://files.mastodon.social/media_attachments/files/1/original/loop.mp4",
+                            "preview_url": "https://files.mastodon.social/media_attachments/files/1/small/loop.png",
+                        }
+                    ],
+                },
+                {
+                    "id": "mp4-card-2",
+                    "content": "<p>Blender viewport render clip</p>",
+                    "account": {"acct": "bazza", "display_name": "Bazza"},
+                    "url": "https://mograph.social/@bazza/mp4-card-2",
+                    "card": {
+                        "url": "https://files.mastodon.social/cache/media_attachments/files/2/original/clip.mp4",
+                        "title": "Render clip",
+                    },
+                },
+            ])
+
+        with patch.object(httpx.AsyncClient, "get", fake_masto_gifv):
+            m_posts, _ = asyncio.run(fetch_mastodon_posts_with_status("fluid"))
+        self.assertEqual(m_posts[0].media_type, "video")
+        self.assertTrue(m_posts[0].metadata["media"][0].get("loop"))
+        self.assertEqual(m_posts[1].media_type, "video")
+        self.assertEqual(m_posts[1].metadata["media"][0]["url"].endswith(".mp4"), True)
+
+        async def fake_reddit_hls(self, url, params=None, headers=None):
+            return _FakeResp(200, {
+                "data": {
+                    "children": [{
+                        "data": {
+                            "id": "rvid1",
+                            "title": "Rocket static fire test",
+                            "author": "aerospace_dev",
+                            "permalink": "/r/space/comments/rvid1/test/",
+                            "is_video": True,
+                            "thumbnail": "default",
+                            "secure_media": {
+                                "reddit_video": {
+                                    "hls_url": "https://v.redd.it/abc123/HLSPlaylist.m3u8?a=1",
+                                    "fallback_url": "https://v.redd.it/abc123/DASH_720.mp4?source=fallback",
+                                }
+                            },
+                            "score": 45,
+                            "num_comments": 4,
+                        }
+                    }]
+                }
+            })
+
+        with patch.object(httpx.AsyncClient, "get", fake_reddit_hls):
+            r_posts, _ = asyncio.run(fetch_reddit_posts_with_status("rocket"))
+        self.assertEqual(r_posts[0].media_type, "video")
+        self.assertIn("HLSPlaylist.m3u8", r_posts[0].metadata["media"][0]["url"])
+        self.assertEqual(r_posts[0].metadata["media"][0]["thumbnail"], "")
+
     def test_x_connector_expands_urls_and_connectors_status_endpoint(self) -> None:
         prev_x = os.environ.get("X_BEARER_TOKEN")
         try:

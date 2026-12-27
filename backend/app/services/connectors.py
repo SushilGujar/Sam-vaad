@@ -399,6 +399,22 @@ def _extract_bsky_media(embed: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "thumbnail": image.get("thumb"),
                 "alt": image.get("alt") or "",
             })
+    video_embed = (
+        embed
+        if embed.get("playlist")
+        else (
+            embed.get("media")
+            if isinstance(embed.get("media"), dict) and (embed.get("media") or {}).get("playlist")
+            else None
+        )
+    )
+    if isinstance(video_embed, dict) and video_embed.get("playlist"):
+        media.append({
+            "type": "video",
+            "url": str(video_embed["playlist"]),
+            "thumbnail": video_embed.get("thumbnail") or "",
+            "alt": video_embed.get("alt") or "Bluesky video",
+        })
     ext = embed.get("external") or (embed.get("media") or {}).get("external") or {}
     ext_uri = _clean_external_url(ext.get("uri") or "")
     if ext_uri:
@@ -477,6 +493,11 @@ def _bsky_raw_post(item: Dict[str, Any], *, reason: Optional[Dict[str, Any]] = N
             if q_txt:
                 quoted_text = f"@{q_author}: {q_txt}" if q_author else q_txt
 
+    bsky_media_type = (
+        bsky_media[0]["type"]
+        if len(bsky_media) == 1
+        else ("mixed" if bsky_media else "text")
+    )
     return RawPost(
         id=f"bsky-{rkey}",
         platform=Platform.BLUESKY,
@@ -488,7 +509,7 @@ def _bsky_raw_post(item: Dict[str, Any], *, reason: Optional[Dict[str, Any]] = N
         is_repost=is_repost,
         quoted_text=quoted_text,
         external_urls=ext_urls,
-        media_type="image" if bsky_media else "text",
+        media_type=bsky_media_type,
         metadata={"media": bsky_media} if bsky_media else {},
         likes=int(item.get("likeCount", 0) or 0),
         reposts=int(item.get("repostCount", 0) or 0),
@@ -806,17 +827,35 @@ def _masto_raw_post(item: Dict[str, Any]) -> Optional[RawPost]:
     booster = item.get("account", {}) if reblog else {}
 
     masto_media = []
+    video_ext_re = re.compile(r"\.(?:mp4|webm|mov|m4v|m3u8)(?:$|\?)", re.I)
     for attachment in source_item.get("media_attachments") or []:
         kind = (attachment.get("type") or "image").lower()
         media_url = attachment.get("url") or attachment.get("preview_url") or ""
         if media_url:
-            masto_media.append({
-                "type": kind if kind in {"image", "video", "audio"} else "link",
+            if kind in {"video", "gifv"} or video_ext_re.search(media_url):
+                norm_kind = "video"
+            elif kind in {"image", "audio"}:
+                norm_kind = kind
+            else:
+                norm_kind = "link"
+            entry: Dict[str, Any] = {
+                "type": norm_kind,
                 "url": media_url,
                 "thumbnail": attachment.get("preview_url"),
                 "alt": attachment.get("description") or "",
+            }
+            if kind == "gifv":
+                entry["loop"] = True
+            masto_media.append(entry)
+    if card_url and video_ext_re.search(card_url):
+        if not any(m.get("type") == "video" for m in masto_media):
+            masto_media.append({
+                "type": "video",
+                "url": card_url,
+                "thumbnail": card.get("image") or "",
+                "alt": (card.get("title") or card.get("description") or "Mastodon video").strip(),
             })
-    if card_url and not any(m.get("type") == "link" for m in masto_media):
+    elif card_url and not any(m.get("type") == "link" for m in masto_media):
         masto_media.append({
             "type": "link",
             "url": card_url,
@@ -1208,14 +1247,17 @@ async def fetch_reddit_posts_with_status(query: str, limit: int = 8) -> Tuple[Li
                         else datetime.now(timezone.utc).isoformat()
                     )
                     reddit_media = []
+                    raw_thumb = str(d.get("thumbnail") or "")
+                    safe_thumb = raw_thumb if raw_thumb.startswith(("http://", "https://")) else ""
                     if d.get("is_video"):
-                        video_url = ((d.get("secure_media") or {}).get("reddit_video") or {}).get("fallback_url")
+                        rvid = (d.get("secure_media") or {}).get("reddit_video") or {}
+                        video_url = rvid.get("hls_url") or rvid.get("fallback_url")
                         if video_url:
-                            reddit_media.append({"type": "video", "url": video_url, "thumbnail": d.get("thumbnail"), "alt": title})
+                            reddit_media.append({"type": "video", "url": video_url, "thumbnail": safe_thumb, "alt": title})
                     elif d.get("post_hint") == "image" or str(d.get("url_overridden_by_dest", "")).lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
                         image_url = d.get("url_overridden_by_dest") or d.get("url") or ""
                         if image_url:
-                            reddit_media.append({"type": "image", "url": image_url, "thumbnail": d.get("thumbnail"), "alt": title})
+                            reddit_media.append({"type": "image", "url": image_url, "thumbnail": safe_thumb, "alt": title})
                     score = int(d.get("score") or d.get("ups") or 0)
                     num_comments = int(d.get("num_comments") or 0)
                     results.append(
@@ -1647,15 +1689,28 @@ async def fetch_x_posts_with_status(
                     item = media_by_key.get(key, {})
                     kind = str(item.get("type") or "photo").lower()
                     if kind in {"video", "animated_gif"}:
-                        variants = [
-                            v for v in (item.get("variants") or [])
+                        all_variants = item.get("variants") or []
+                        mp4_variants = [
+                            v for v in all_variants
                             if v.get("content_type") == "video/mp4" and v.get("url")
                         ]
-                        variants.sort(key=lambda v: int(v.get("bit_rate") or 0), reverse=True)
-                        if variants:
+                        mp4_variants.sort(key=lambda v: int(v.get("bit_rate") or 0), reverse=True)
+                        hls_variants = [
+                            v for v in all_variants
+                            if v.get("url") and (
+                                "mpegurl" in str(v.get("content_type") or "").lower()
+                                or ".m3u8" in str(v.get("url") or "").lower()
+                            )
+                        ]
+                        chosen_video_url = (
+                            mp4_variants[0]["url"]
+                            if mp4_variants
+                            else (hls_variants[0]["url"] if hls_variants else "")
+                        )
+                        if chosen_video_url:
                             t_media.append({
                                 "type": "video",
-                                "url": variants[0]["url"],
+                                "url": chosen_video_url,
                                 "thumbnail": item.get("preview_image_url") or "",
                                 "alt": item.get("alt_text") or "X video",
                             })

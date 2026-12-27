@@ -231,6 +231,10 @@ function attachViewTracking(card, postId) {
             if (state.viewedThisSession.has(id) || viewTimers.has(id)) continue;
             const t = setTimeout(async () => {
               viewTimers.delete(id);
+              const isPlayingMedia = Array.from(entry.target.querySelectorAll('video, audio')).some(
+                (m) => !m.paused && !m.ended
+              );
+              if (isPlayingMedia) return;
               state.viewedThisSession.add(id);
               saveViewedSet(state.sessionId, state.viewedThisSession);
               try {
@@ -362,7 +366,7 @@ function attachCardRevealGestures(card) {
   };
 
   card.addEventListener('pointerdown', (e) => {
-    if (e.target.closest('a, button, input, textarea, select, summary, .media-stage')) return;
+    if (e.target.closest('a, button, input, textarea, select, summary, video, audio, iframe, .post-media, .media-stage')) return;
     if (e.pointerType === 'mouse') {
       if (e.button !== 0) return;
       setCardActionsOpen(card, !card.classList.contains('is-actions-open'));
@@ -819,6 +823,63 @@ function estimateReadMinutes(text) {
   return Math.max(1, Math.round(words / 180));
 }
 
+let _hlsLoadPromise = null;
+
+function isHlsStreamUrl(rawUrl) {
+  return /\.m3u8(?:$|\?)/i.test(String(rawUrl || ''));
+}
+
+function extractYouTubeVideoId(rawUrl) {
+  if (!isValidExternalUrl(rawUrl)) return '';
+  try {
+    const u = new URL(rawUrl);
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = u.pathname.replace(/^\/+/, '').split('/')[0] || '';
+    } else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+      if (u.pathname === '/watch') candidate = u.searchParams.get('v') || '';
+      else if (u.pathname.startsWith('/shorts/') || u.pathname.startsWith('/embed/') || u.pathname.startsWith('/live/')) {
+        candidate = u.pathname.split('/')[2] || '';
+      }
+    }
+    return /^[A-Za-z0-9_-]{6,20}$/.test(candidate) ? candidate : '';
+  } catch {
+    return '';
+  }
+}
+
+function ensureHlsLibrary() {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  if (_hlsLoadPromise) return _hlsLoadPromise;
+  _hlsLoadPromise = new Promise((resolve) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+    s.async = true;
+    s.onload = () => resolve(window.Hls || null);
+    s.onerror = () => resolve(null);
+    document.head.append(s);
+  });
+  return _hlsLoadPromise;
+}
+
+function buildVideoPosterFallback(targetUrl, thumbnail, label = 'Watch video ↗') {
+  const a = el('a', {
+    className: 'post-media__link post-media__video-poster',
+    href: isValidExternalUrl(targetUrl) ? targetUrl : '#',
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    'aria-label': label,
+  });
+  if (thumbnail && isValidExternalUrl(thumbnail)) {
+    const img = el('img', { className: 'post-media__image', src: thumbnail, alt: label, loading: 'lazy' });
+    img.addEventListener('error', () => img.remove());
+    a.append(img);
+  }
+  a.append(el('span', { className: 'video-poster-play', textContent: `▶ ${label}` }));
+  return a;
+}
+
 function renderMediaGallery(post, items) {
   const imageItems = items
     .filter((item) => item.type === 'image' && item.url)
@@ -834,25 +895,87 @@ function renderMediaGallery(post, items) {
   for (const item of items.slice(0, 5)) {
     if (!item.url) continue;
     if (item.type === 'video') {
-      const v = el('video', { className: 'post-media__video', controls: true, preload: 'metadata' });
-      if (item.thumbnail) v.poster = item.thumbnail;
-      v.src = item.url;
+      const fallbackUrl = isValidExternalUrl(post.url) ? post.url : item.url;
+      const v = el('video', {
+        className: 'post-media__video',
+        controls: true,
+        preload: 'metadata',
+        width: 800,
+        height: 450,
+        playsinline: '',
+      });
+      v.playsInline = true;
+      if (item.loop && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        v.loop = true;
+        v.muted = true;
+      }
+      if (item.thumbnail && isValidExternalUrl(item.thumbnail)) {
+        v.poster = item.thumbnail;
+      }
+      let hlsInstance = null;
+      const swapToFallback = () => {
+        if (!v.isConnected) return;
+        if (hlsInstance) {
+          try { hlsInstance.destroy(); } catch {}
+          hlsInstance = null;
+        }
+        const fb = buildVideoPosterFallback(fallbackUrl, item.thumbnail, 'Open video ↗');
+        v.replaceWith(fb);
+      };
+      v.addEventListener('error', swapToFallback);
+      if (isHlsStreamUrl(item.url)) {
+        if (v.canPlayType('application/vnd.apple.mpegurl')) {
+          v.src = item.url;
+        } else {
+          ensureHlsLibrary().then((Hls) => {
+            if (!v.isConnected) return;
+            if (Hls && Hls.isSupported()) {
+              hlsInstance = new Hls({ enableWorker: true });
+              hlsInstance.on(Hls.Events.ERROR, (_, data) => {
+                if (data?.fatal) swapToFallback();
+              });
+              hlsInstance.loadSource(item.url);
+              hlsInstance.attachMedia(v);
+            } else {
+              swapToFallback();
+            }
+          });
+        }
+      } else {
+        v.src = item.url;
+      }
       grid.append(v);
     } else if (item.type === 'video_poster') {
-      const a = el('a', {
-        className: 'post-media__link post-media__video-poster',
-        href: item.url,
-        target: '_blank',
-        rel: 'noopener noreferrer',
-        'aria-label': item.alt || 'Watch video',
-      });
-      if (item.thumbnail) {
-        a.append(el('img', { className: 'post-media__image', src: item.thumbnail, alt: item.alt || 'Video preview', loading: 'lazy' }));
+      const ytId = extractYouTubeVideoId(item.url) || extractYouTubeVideoId(post.url);
+      if (ytId) {
+        const posterBtn = el('button', {
+          type: 'button',
+          className: 'post-media__link post-media__video-poster post-media__btn',
+          'aria-label': item.alt ? `Play video: ${item.alt}` : 'Play video inline',
+        });
+        if (item.thumbnail && isValidExternalUrl(item.thumbnail)) {
+          const img = el('img', { className: 'post-media__image', src: item.thumbnail, alt: item.alt || 'Video preview', loading: 'lazy' });
+          img.addEventListener('error', () => img.remove());
+          posterBtn.append(img);
+        }
+        posterBtn.append(el('span', { className: 'video-poster-play', textContent: '▶ Play video' }));
+        posterBtn.addEventListener('click', () => {
+          const iframe = el('iframe', {
+            className: 'post-media__embed',
+            src: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`,
+            title: item.alt || 'Embedded YouTube video',
+            allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
+            allowfullscreen: '',
+            loading: 'lazy',
+          });
+          posterBtn.replaceWith(iframe);
+        });
+        grid.append(posterBtn);
+      } else {
+        grid.append(buildVideoPosterFallback(item.url, item.thumbnail, 'Watch video ↗'));
       }
-      a.append(el('span', { className: 'video-poster-play', textContent: '▶ Watch video ↗' }));
-      grid.append(a);
     } else if (item.type === 'audio') {
-      const a = el('audio', { className: 'post-media__audio', controls: true });
+      const a = el('audio', { className: 'post-media__audio', controls: true, preload: 'metadata' });
       a.src = item.url;
       grid.append(a);
     } else if (item.type === 'image') {
@@ -863,7 +986,9 @@ function renderMediaGallery(post, items) {
         className: 'post-media__link post-media__btn',
         'aria-label': item.alt ? `Preview image: ${item.alt}` : 'Preview image full size',
       });
-      btn.append(el('img', { className: 'post-media__image', src: item.url, alt: item.alt || 'Post image', loading: 'lazy' }));
+      const img = el('img', { className: 'post-media__image', src: item.url, alt: item.alt || 'Post image', loading: 'lazy' });
+      img.addEventListener('error', () => btn.remove());
+      btn.append(img);
       btn.addEventListener('click', () => openMediaLightbox(imageItems, myIndex, post.url || item.url));
       grid.append(btn);
     } else if (item.type === 'link') {
