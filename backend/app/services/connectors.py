@@ -970,6 +970,7 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                 tag_a = MASTODON_DISCOVERY_TAGS[_next_rotation_step() % len(MASTODON_DISCOVERY_TAGS)]
                 extra_resps = await asyncio.gather(
                     client.get(f"https://{host}/api/v1/timelines/public", params={"limit": max(6, limit // 2)}),
+                    client.get(f"https://mastodon.social/api/v1/timelines/public", params={"limit": 8, "only_media": "true"}),
                     client.get(f"https://mastodon.social/api/v1/timelines/tag/{tag_a}", params={"limit": 6}),
                     return_exceptions=True,
                 )
@@ -984,6 +985,19 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                             seen_ids.add(rid)
                         rows.append(r)
                     resp = extra_resp
+            elif not q:
+                media_resp = await client.get(
+                    "https://mastodon.social/api/v1/timelines/public",
+                    params={"limit": 8, "only_media": "true"},
+                )
+                if media_resp.status_code == 200:
+                    for r in media_resp.json():
+                        rid = str(r.get("id") or "")
+                        if rid and rid in seen_ids:
+                            continue
+                        if rid:
+                            seen_ids.add(rid)
+                        rows.append(r)
             if not rows and (resp is None or resp.status_code != 200):
                 code = resp.status_code if resp is not None else "unknown"
                 return [], {"status": "error", "detail": f"HTTP {code}", "count": 0}
@@ -991,7 +1005,8 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
             posts_by_id: Dict[str, RawPost] = {}
             pending_replies: List[Tuple[str, PostComment]] = []
 
-            for item in rows[:limit]:
+            process_cap = max(limit, 24) if not q else limit
+            for item in rows[:process_cap]:
                 source_item = item.get("reblog") or item
                 sid = str(source_item.get("id") or "")
                 parent_id = str(source_item.get("in_reply_to_id") or "").strip()
@@ -1312,7 +1327,7 @@ async def fetch_reddit_posts(query: str, limit: int = 8) -> List[RawPost]:
 
 async def fetch_rss_posts_with_status(
     feed_urls: Optional[List[str]] = None,
-    limit: int = 5,
+    limit: int = 12,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
     if feed_urls is not None and len(feed_urls) == 0:
         return [], {"status": "ok", "count": 0, "sites": [], "site_count": 0, "detail": "no sites selected"}
@@ -1605,6 +1620,31 @@ async def fetch_meta_threads_posts(ai_config: Optional[AIConfig] = None, limit: 
     return posts
 
 
+_X_USER_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_X_FEED_CACHE: Dict[Tuple[str, str], Tuple[float, List[RawPost]]] = {}
+_X_COOLDOWN_UNTIL: Dict[str, float] = {}
+_X_FEED_CACHE_TTL_SECONDS = 180.0
+_X_USER_CACHE_TTL_SECONDS = 3600.0
+
+
+def _clear_x_cache() -> None:
+    _X_USER_CACHE.clear()
+    _X_FEED_CACHE.clear()
+    _X_COOLDOWN_UNTIL.clear()
+
+
+def _x_retry_wait_seconds(resp: httpx.Response, default_seconds: int = 900) -> int:
+    reset_hdr = resp.headers.get("x-rate-limit-reset") if hasattr(resp, "headers") else None
+    if reset_hdr:
+        try:
+            delta = int(float(reset_hdr) - time.time())
+            if 15 <= delta <= 86400:
+                return delta
+        except Exception:
+            pass
+    return default_seconds
+
+
 async def fetch_x_posts_with_status(
     query: str = "",
     limit: int = 10,
@@ -1613,6 +1653,30 @@ async def fetch_x_posts_with_status(
     token = oauth_tok or os.getenv("X_BEARER_TOKEN")
     if not token:
         return [], {"status": "needs_auth", "detail": "Connect X OAuth or set X_BEARER_TOKEN", "count": 0}
+    q = query.strip()
+    cache_key = (token, q)
+    now_mono = time.monotonic()
+
+    cooldown_until = _X_COOLDOWN_UNTIL.get(token, 0.0)
+    if cooldown_until > now_mono:
+        rem_mins = max(1, round((cooldown_until - now_mono) / 60))
+        cached = _X_FEED_CACHE.get(cache_key)
+        if cached and cached[1]:
+            return list(cached[1][:limit]), {
+                "status": "ok",
+                "count": min(len(cached[1]), limit),
+                "detail": f"cached (X API cooldown · retries in ~{rem_mins}m)",
+            }
+        return [], {
+            "status": "error",
+            "detail": f"X API rate-limited (HTTP 429 · retries in ~{rem_mins}m) — browse x.com with Samvad extension for zero-limit sync",
+            "count": 0,
+        }
+
+    cached = _X_FEED_CACHE.get(cache_key)
+    if cached and (now_mono - cached[0]) < _X_FEED_CACHE_TTL_SECONDS:
+        return list(cached[1][:limit]), {"status": "ok", "count": min(len(cached[1]), limit), "detail": "cached"}
+
     headers = {"Authorization": f"Bearer {token}"}
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
@@ -1632,14 +1696,31 @@ async def fetch_x_posts_with_status(
                 )
                 default_user = {"name": "X User", "username": "x"}
             else:
-                me = await client.get(
-                    "https://api.x.com/2/users/me",
-                    params={"user.fields": "name,username,profile_image_url"},
-                    headers=headers,
-                )
-                if me.status_code != 200:
-                    return [], {"status": "error", "detail": f"X /users/me HTTP {me.status_code}", "count": 0}
-                default_user = me.json().get("data", {})
+                user_cached = _X_USER_CACHE.get(token)
+                if user_cached and (now_mono - user_cached[0]) < _X_USER_CACHE_TTL_SECONDS:
+                    default_user = user_cached[1]
+                else:
+                    me = await client.get(
+                        "https://api.x.com/2/users/me",
+                        params={"user.fields": "name,username,profile_image_url"},
+                        headers=headers,
+                    )
+                    if me.status_code == 429:
+                        wait_s = _x_retry_wait_seconds(me)
+                        _X_COOLDOWN_UNTIL[token] = time.monotonic() + wait_s
+                        stale = _X_FEED_CACHE.get(cache_key)
+                        if stale and stale[1]:
+                            return list(stale[1][:limit]), {"status": "ok", "count": min(len(stale[1]), limit), "detail": "cached (429 fallback)"}
+                        return [], {
+                            "status": "error",
+                            "detail": f"X /users/me HTTP 429 (retries in ~{max(1, round(wait_s / 60))}m) — browse x.com with Samvad extension for zero-limit sync",
+                            "count": 0,
+                        }
+                    if me.status_code != 200:
+                        return [], {"status": "error", "detail": f"X /users/me HTTP {me.status_code}", "count": 0}
+                    default_user = me.json().get("data", {})
+                    if default_user.get("id"):
+                        _X_USER_CACHE[token] = (time.monotonic(), default_user)
                 # Prefer reverse_chronological home timeline when authorized, falling back to user tweets
                 resp = await client.get(
                     f"https://api.x.com/2/users/{default_user['id']}/timelines/reverse_chronological",
@@ -1665,6 +1746,17 @@ async def fetch_x_posts_with_status(
                         headers=headers,
                     )
 
+            if resp.status_code == 429:
+                wait_s = _x_retry_wait_seconds(resp)
+                _X_COOLDOWN_UNTIL[token] = time.monotonic() + wait_s
+                stale = _X_FEED_CACHE.get(cache_key)
+                if stale and stale[1]:
+                    return list(stale[1][:limit]), {"status": "ok", "count": min(len(stale[1]), limit), "detail": "cached (429 fallback)"}
+                return [], {
+                    "status": "error",
+                    "detail": f"X API HTTP 429 (retries in ~{max(1, round(wait_s / 60))}m) — X Free/Basic tiers limit timeline API; browse x.com with Samvad extension for continuous sync",
+                    "count": 0,
+                }
             if resp.status_code != 200:
                 return [], {"status": "error", "detail": f"X API HTTP {resp.status_code}", "count": 0}
             data = resp.json()
@@ -1825,7 +1917,8 @@ async def fetch_x_posts_with_status(
                     posts_by_id[rid] = _build_x_raw_post(row)
 
             results = list(posts_by_id.values())
-            return results, {"status": "ok", "count": len(results)}
+            _X_FEED_CACHE[cache_key] = (time.monotonic(), list(results))
+            return results[:limit], {"status": "ok", "count": min(len(results), limit)}
     except Exception as exc:
         return [], {"status": "error", "detail": str(exc), "count": 0}
 

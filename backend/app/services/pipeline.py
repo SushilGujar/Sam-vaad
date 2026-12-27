@@ -691,124 +691,127 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
 
     original_posts.sort(key=_post_sort_key, reverse=True)
 
-    # Step 6: Per-author/source exponential flood limiter & anti-clumping spread
-    # Prevents any single noisy account or unverified spammer from flooding the feed,
-    # while softly capping (without locking out) user-subscribed SDK channels, curated global RSS wires,
-    # verified publishers, and connected Facebook feeds.
-    FLOOD_BURST_CAP = 3
-    SOFT_SOURCE_CAP = 3
-    FOLLOWED_BURST_CAP = 4
-    curated_rss_names = {s["name"].strip().lower() for s in get_global_content_sites()} | {
-        "bbc news",
-        "the washington post",
-    }
+    # Step 6: Per-author/source flood limiting — ONLY enforced when explicitly opted-in
+    # (`req.flood_limit is True`) or unspecified in legacy direct callers (`req.flood_limit is None`),
+    # never capping subscribed SDK/curated/verified sources without user or admin opt-in.
+    if req.flood_limit is False:
+        throttled_posts = list(original_posts)
+    else:
+        FLOOD_BURST_CAP = 3
+        SOFT_SOURCE_CAP = 3
+        FOLLOWED_BURST_CAP = 4
+        curated_rss_names = {s["name"].strip().lower() for s in get_global_content_sites()} | {
+            "bbc news",
+            "the washington post",
+        }
 
-    def _source_key(p: ProcessedPost) -> str:
-        ident = (p.author_handle or p.author or p.platform.value).strip().lower()
-        return f"{p.platform.value}:{ident}"
+        def _source_key(p: ProcessedPost) -> str:
+            ident = (p.author_handle or p.author or p.platform.value).strip().lower()
+            return f"{p.platform.value}:{ident}"
 
-    def _raw_is_soft_capped(raw_p: RawPost) -> bool:
-        meta = raw_p.metadata or {}
-        if meta.get("sdk_connector_id"):
-            return True
-        if raw_p.platform == Platform.FACEBOOK:
-            return True
-        if raw_p.author_verified:
-            return True
-        if raw_p.platform == Platform.RSS and (raw_p.author or "").strip().lower() in curated_rss_names:
-            return True
-        return False
+        def _raw_is_soft_capped(raw_p: RawPost) -> bool:
+            meta = raw_p.metadata or {}
+            if meta.get("sdk_connector_id"):
+                return True
+            if raw_p.platform == Platform.FACEBOOK:
+                return True
+            if raw_p.author_verified:
+                return True
+            if raw_p.platform == Platform.RSS and (raw_p.author or "").strip().lower() in curated_rss_names:
+                return True
+            return False
 
-    soft_capped_post_ids = {
-        cl.canonical_post.id for cl in awake_clusters if _raw_is_soft_capped(cl.canonical_post)
-    }
+        soft_capped_post_ids = {
+            cl.canonical_post.id for cl in awake_clusters if _raw_is_soft_capped(cl.canonical_post)
+        }
 
-    def _fmt_timeout(seconds: int) -> str:
-        if seconds >= 3600:
-            hrs = max(1, round(seconds / 3600))
-            return f"{hrs}h"
-        mins = max(1, round(seconds / 60))
-        return f"{mins}m"
+        def _fmt_timeout(seconds: int) -> str:
+            if seconds >= 3600:
+                hrs = max(1, round(seconds / 3600))
+                return f"{hrs}h"
+            mins = max(1, round(seconds / 60))
+            return f"{mins}m"
 
-    rate_limits = list_source_rate_limits()
-    by_source: Dict[str, List[ProcessedPost]] = {}
-    for p in original_posts:
-        by_source.setdefault(_source_key(p), []).append(p)
+        rate_limits = list_source_rate_limits()
+        by_source: Dict[str, List[ProcessedPost]] = {}
+        for p in original_posts:
+            by_source.setdefault(_source_key(p), []).append(p)
 
-    # Identify active timeouts and new flood bursts
-    source_allowed_quota: Dict[str, int] = {}
-    source_reason_map: Dict[str, str] = {}
+        # Identify active timeouts and new flood bursts
+        source_allowed_quota: Dict[str, int] = {}
+        source_reason_map: Dict[str, str] = {}
 
-    for src_key, group in by_source.items():
-        sample = group[0]
-        if sample.platform == Platform.MANUAL:
-            source_allowed_quota[src_key] = len(group)
-            continue
-        if sample.followed_author:
-            source_allowed_quota[src_key] = FOLLOWED_BURST_CAP
-            if len(group) > FOLLOWED_BURST_CAP:
-                source_reason_map[src_key] = f"burst cap ({FOLLOWED_BURST_CAP} per refresh)"
-            continue
-        if any(p.id in soft_capped_post_ids for p in group):
-            soft_cap = 4 if sample.platform == Platform.FACEBOOK else SOFT_SOURCE_CAP
-            source_allowed_quota[src_key] = soft_cap
-            if len(group) > soft_cap:
-                source_reason_map[src_key] = f"per-refresh cap ({soft_cap} per refresh)"
-            continue
+        for src_key, group in by_source.items():
+            sample = group[0]
+            if sample.platform == Platform.MANUAL:
+                source_allowed_quota[src_key] = len(group)
+                continue
+            if sample.followed_author:
+                source_allowed_quota[src_key] = FOLLOWED_BURST_CAP
+                if len(group) > FOLLOWED_BURST_CAP:
+                    source_reason_map[src_key] = f"burst cap ({FOLLOWED_BURST_CAP} per refresh)"
+                continue
+            if any(p.id in soft_capped_post_ids for p in group):
+                if req.flood_limit is None:
+                    soft_cap = 4 if sample.platform == Platform.FACEBOOK else SOFT_SOURCE_CAP
+                    source_allowed_quota[src_key] = soft_cap
+                    if len(group) > soft_cap:
+                        source_reason_map[src_key] = f"per-refresh cap ({soft_cap} per refresh)"
+                else:
+                    source_allowed_quota[src_key] = len(group)
+                continue
 
-        rl = rate_limits.get(src_key)
-        active_remaining = 0
-        if rl and rl.get("cooldown_until"):
-            try:
-                cd_dt = datetime.fromisoformat(str(rl["cooldown_until"]).replace("Z", "+00:00"))
-                if cd_dt.tzinfo is None:
-                    cd_dt = cd_dt.replace(tzinfo=timezone.utc)
-                active_remaining = int((cd_dt - now_dt).total_seconds())
-            except Exception:
-                active_remaining = 0
+            rl = rate_limits.get(src_key)
+            active_remaining = 0
+            if rl and rl.get("cooldown_until"):
+                try:
+                    cd_dt = datetime.fromisoformat(str(rl["cooldown_until"]).replace("Z", "+00:00"))
+                    if cd_dt.tzinfo is None:
+                        cd_dt = cd_dt.replace(tzinfo=timezone.utc)
+                    active_remaining = int((cd_dt - now_dt).total_seconds())
+                except Exception:
+                    active_remaining = 0
 
-        if active_remaining > 0:
-            # Source is currently serving an exponential flood timeout -> hold at 0 posts
-            record_source_flood(src_key, suppressed_count=len(group), now=now_dt)
-            strikes = int(rl.get("strikes", 1))
-            source_allowed_quota[src_key] = 0
-            source_reason_map[src_key] = (
-                f"flood timeout active (strike {strikes} · {_fmt_timeout(active_remaining)} remaining)"
-            )
-        elif len(group) > FLOOD_BURST_CAP:
-            # New flood burst detected -> keep 1 top post, trigger exponential timeout for subsequent fetches
-            excess = len(group) - 1
-            info = record_source_flood(src_key, suppressed_count=excess, now=now_dt)
-            source_allowed_quota[src_key] = 1
-            source_reason_map[src_key] = (
-                f"flood rate-limited (strike {info['strikes']} · {_fmt_timeout(info['timeout_seconds'])} timeout)"
-            )
-        else:
-            source_allowed_quota[src_key] = FLOOD_BURST_CAP
-
-    throttled_posts: List[ProcessedPost] = []
-    source_used: Dict[str, int] = {}
-    for p in original_posts:
-        src_key = _source_key(p)
-        used = source_used.get(src_key, 0)
-        quota = source_allowed_quota.get(src_key, FLOOD_BURST_CAP)
-        if p.bookmarked or used < quota:
-            throttled_posts.append(p)
-            source_used[src_key] = used + 1
-        else:
-            reason_txt = source_reason_map.get(src_key, "source flood rate limit")
-            filtered_noise.append(
-                SuppressedItem(
-                    id=p.id,
-                    platform=p.platform,
-                    author=p.author,
-                    url=p.url,
-                    text=p.original_text,
-                    category="noise",
-                    reason=f"Flood limited ({reason_txt})",
-                    signal_score=p.signal_score,
+            if active_remaining > 0:
+                record_source_flood(src_key, suppressed_count=len(group), now=now_dt)
+                strikes = int(rl.get("strikes", 1))
+                source_allowed_quota[src_key] = 0
+                source_reason_map[src_key] = (
+                    f"flood timeout active (strike {strikes} · {_fmt_timeout(active_remaining)} remaining)"
                 )
-            )
+            elif len(group) > FLOOD_BURST_CAP:
+                excess = len(group) - 1
+                info = record_source_flood(src_key, suppressed_count=excess, now=now_dt)
+                source_allowed_quota[src_key] = 1
+                source_reason_map[src_key] = (
+                    f"flood rate-limited (strike {info['strikes']} · {_fmt_timeout(info['timeout_seconds'])} timeout)"
+                )
+            else:
+                source_allowed_quota[src_key] = FLOOD_BURST_CAP
+
+        throttled_posts: List[ProcessedPost] = []
+        source_used: Dict[str, int] = {}
+        for p in original_posts:
+            src_key = _source_key(p)
+            used = source_used.get(src_key, 0)
+            quota = source_allowed_quota.get(src_key, FLOOD_BURST_CAP)
+            if p.bookmarked or used < quota:
+                throttled_posts.append(p)
+                source_used[src_key] = used + 1
+            else:
+                reason_txt = source_reason_map.get(src_key, "source flood rate limit")
+                filtered_noise.append(
+                    SuppressedItem(
+                        id=p.id,
+                        platform=p.platform,
+                        author=p.author,
+                        url=p.url,
+                        text=p.original_text,
+                        category="noise",
+                        reason=f"Flood limited ({reason_txt})",
+                        signal_score=p.signal_score,
+                    )
+                )
 
     # Step 7: Per-platform normalized diversity & serendipity blend (MMR across platform, author, domain, topic, format)
     taste_profile = build_taste_profile(

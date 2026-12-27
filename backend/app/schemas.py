@@ -206,6 +206,7 @@ class FeedRequest(BaseModel):
     target_language: str = "en"
     strictness: Strictness = Strictness.BALANCED
     min_fact_score: int = 0
+    flood_limit: Optional[bool] = None
     include_live: bool = False
     include_demo: bool = True
     rss_feeds: Optional[List[str]] = None

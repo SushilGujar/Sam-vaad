@@ -98,6 +98,17 @@ class TestVerityFeedPipeline(unittest.TestCase):
         self.assertFalse(res_good.is_noise)
         self.assertGreaterEqual(res_good.signal_score, 80)
 
+        short_vid = RawPost(
+            id="v1",
+            platform=Platform.MASTODON,
+            author="ClipLab",
+            text="Rocket burn",
+            media_type="video",
+            metadata={"media": [{"type": "video", "url": "https://cdn.example.org/burn.mp4"}]},
+        )
+        res_vid = evaluate_noise(short_vid, short_vid.text, Strictness.BALANCED)
+        self.assertFalse(res_vid.is_noise)
+
     def test_fact_scorer_rewards_primary_citations_and_penalizes_rumors(self) -> None:
         cited = RawPost(
             id="c1",
@@ -508,6 +519,22 @@ class TestVerityFeedPipeline(unittest.TestCase):
                     kept_sdk = [p for p in sdk_res.original_posts if p.author == "3Blue1Brown"]
                     self.assertEqual(len(kept_sdk), 3)
                 self.assertNotIn("rss:@3blue1brown", list_source_rate_limits())
+
+                # 4. With flood_limit=False (default UI mode), all 5 videos arrive with 0 flood filtering
+                unrestricted_res = asyncio.run(
+                    process_feed(
+                        FeedRequest(
+                            target_language="en",
+                            include_demo=False,
+                            include_live=False,
+                            flood_limit=False,
+                            custom_posts=sdk_batch,
+                            min_fact_score=0,
+                        )
+                    )
+                )
+                self.assertEqual(len(unrestricted_res.original_posts), 5)
+                self.assertEqual([n for n in unrestricted_res.filtered_noise if "Flood" in n.reason], [])
             finally:
                 if prev is None:
                     os.environ.pop("SAMVAD_DB_PATH", None)

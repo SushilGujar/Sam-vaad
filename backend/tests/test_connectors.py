@@ -1435,6 +1435,63 @@ class TestConnectors(unittest.TestCase):
                 else:
                     os.environ["SAMVAD_DB_PATH"] = prev_db
 
+    def test_x_user_and_feed_caching_plus_429_cooldown(self) -> None:
+        from app.services.connectors import _clear_x_cache
+
+        prev_x = os.environ.get("X_BEARER_TOKEN")
+        _clear_x_cache()
+        try:
+            os.environ["X_BEARER_TOKEN"] = "bearer-cache-429-test"
+            calls = []
+
+            async def fake_x_get(client_self, url, params=None, headers=None):
+                calls.append(url)
+                if "/2/users/me" in url:
+                    return _FakeResp(200, {"data": {"id": "u42", "name": "Cached User", "username": "cached_user"}})
+                return _FakeResp(200, {
+                    "data": [{
+                        "id": "8801",
+                        "text": "Fresh telemetry stream benchmark published for 2026 systems.",
+                        "author_id": "u42",
+                        "public_metrics": {"like_count": 12, "retweet_count": 2, "reply_count": 1, "impression_count": 300},
+                    }],
+                    "includes": {"users": [{"id": "u42", "name": "Cached User", "username": "cached_user", "verified": True}]},
+                })
+
+            with patch.object(httpx.AsyncClient, "get", fake_x_get):
+                posts1, st1 = asyncio.run(fetch_x_posts_with_status(query=""))
+                self.assertEqual(st1["status"], "ok")
+                self.assertEqual(len(posts1), 1)
+                # Immediate second pull must serve from feed cache with zero HTTP calls
+                posts2, st2 = asyncio.run(fetch_x_posts_with_status(query=""))
+                self.assertEqual(st2["detail"], "cached")
+                self.assertEqual(len(calls), 2)
+
+            # A 429 on /users/me triggers cooldown and avoids hammering X on subsequent polls
+            _clear_x_cache()
+            os.environ["X_BEARER_TOKEN"] = "bearer-429-cooldown"
+            calls_429 = []
+
+            async def fake_x_429(client_self, url, params=None, headers=None):
+                calls_429.append(url)
+                return _FakeResp(429, {"title": "Too Many Requests"})
+
+            with patch.object(httpx.AsyncClient, "get", fake_x_429):
+                p_err1, s_err1 = asyncio.run(fetch_x_posts_with_status(query=""))
+                self.assertEqual(s_err1["status"], "error")
+                self.assertIn("429", s_err1["detail"])
+                self.assertEqual(len(calls_429), 1)
+                p_err2, s_err2 = asyncio.run(fetch_x_posts_with_status(query=""))
+                self.assertEqual(s_err2["status"], "error")
+                self.assertIn("429", s_err2["detail"])
+                self.assertEqual(len(calls_429), 1)
+        finally:
+            _clear_x_cache()
+            if prev_x is None:
+                os.environ.pop("X_BEARER_TOKEN", None)
+            else:
+                os.environ["X_BEARER_TOKEN"] = prev_x
+
 
 if __name__ == "__main__":
     unittest.main()

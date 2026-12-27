@@ -67,8 +67,11 @@ def evaluate_noise(
     hashtag_count = len(HASHTAG_RE.findall(raw))
     clean_no_tags = HASHTAG_RE.sub("", clean_no_url).strip()
     words = re.findall(r"\b\w+\b", clean_no_tags)
+    has_media = (post.media_type and str(post.media_type).lower() != "text") or bool(
+        (post.metadata or {}).get("media")
+    )
 
-    if not clean_no_tags or EMOJI_ONLY_RE.match(clean_no_tags) or len(words) < 5:
+    if not has_media and (not clean_no_tags or EMOJI_ONLY_RE.match(clean_no_tags) or len(words) < 5):
         score -= 55
         flags.append("low_information_density")
         reasons.append("Too brief or lacks substantive informational content")

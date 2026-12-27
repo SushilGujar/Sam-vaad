@@ -8,7 +8,7 @@ import {
   resolveAndAddConnector,
   runConnectorInSandbox,
   saveCustomConnectors,
-} from './connector-sdk.js?v=2';
+} from './connector-sdk.js?v=3';
 
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
@@ -118,6 +118,7 @@ const DEFAULT_PREFS = {
   readingSize: 'md',
   strictness: 'balanced',
   minFactScore: 0,
+  floodLimit: false,
   includeDemo: true,
   includeLive: true,
   autoRefresh: true,
@@ -781,6 +782,10 @@ function matchesLens(post, lens) {
       (post.suppressed_platforms || []).length > 0
     );
   }
+  if (lens === 'video') {
+    const mediaList = Array.isArray(post.media) ? post.media : [];
+    return mediaList.some((m) => m.type === 'video' || m.type === 'video_poster');
+  }
   if (lens === 'visual') {
     const mediaList = Array.isArray(post.media) ? post.media : [];
     return mediaList.some((m) => m.type === 'image' || m.type === 'video' || m.type === 'video_poster' || (m.type === 'link' && m.thumbnail));
@@ -961,15 +966,32 @@ function renderMediaGallery(post, items) {
         }
         posterBtn.append(el('span', { className: 'video-poster-play', textContent: '▶ Play video' }));
         posterBtn.addEventListener('click', () => {
+          const watchUrl = isValidExternalUrl(item.url) ? item.url : `https://www.youtube.com/watch?v=${ytId}`;
+          const wrap = el('div', { className: 'post-media__embed-wrap' });
           const iframe = el('iframe', {
             className: 'post-media__embed',
-            src: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`,
+            src: `https://www.youtube.com/embed/${ytId}?autoplay=1&rel=0&playsinline=1`,
             title: item.alt || 'Embedded YouTube video',
+            referrerpolicy: 'strict-origin-when-cross-origin',
             allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
             allowfullscreen: '',
-            loading: 'lazy',
           });
-          posterBtn.replaceWith(iframe);
+          const bar = el('div', { className: 'post-media__embed-bar' });
+          const extLink = el('a', {
+            href: watchUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            textContent: 'Watch on YouTube ↗',
+          });
+          const closeBtn = el('button', {
+            type: 'button',
+            className: 'post-media__embed-close',
+            textContent: 'Close player',
+          });
+          closeBtn.addEventListener('click', () => wrap.replaceWith(posterBtn));
+          bar.append(extLink, closeBtn);
+          wrap.append(iframe, bar);
+          posterBtn.replaceWith(wrap);
         });
         grid.append(posterBtn);
       } else {
@@ -1253,6 +1275,7 @@ async function loadFeed({ background = false } = {}) {
       target_language: p.targetLanguage,
       strictness: p.strictness,
       min_fact_score: p.minFactScore,
+      flood_limit: Boolean(p.floodLimit),
       include_demo: p.includeDemo,
       include_live: p.includeLive,
       custom_posts: customSdkRes.posts || [],
@@ -2254,6 +2277,7 @@ function setupTabs() {
   const swipeOrder = [
     { tab: 'for-you', lens: 'all' },
     { tab: 'saved', lens: 'all' },
+    { tab: 'for-you', lens: 'video' },
     { tab: 'for-you', lens: 'visual' },
     { tab: 'for-you', lens: 'deep' },
   ];
@@ -3239,6 +3263,17 @@ function setupOAuthButtons() {
       }
       const countEl = document.getElementById('connected-apps-count');
       if (countEl) countEl.textContent = `${connectedTotal} connected`;
+      const liveStatuses = state.lastResult?.connector_status || {};
+      const connWarnings = [];
+      for (const p of ['x', 'threads', 'facebook', 'instagram', 'bluesky', 'mastodon']) {
+        const st = liveStatuses[p];
+        if (st && st.status === 'error' && st.detail && (accounts[p]?.connected || connectorCapabilities[p]?.connected)) {
+          connWarnings.push(`${p}: ${st.detail}`);
+        }
+      }
+      if (msgEl && connWarnings.length && !msgEl.textContent) {
+        msgEl.textContent = connWarnings[0];
+      }
       if (Array.isArray(connectorCapabilities.global_sites)) {
         renderGlobalSiteToggles(connectorCapabilities.global_sites);
       }
@@ -4061,6 +4096,8 @@ function syncProfile() {
   updateFactTemperatureUI(p.minFactScore || 0);
   document.getElementById('include-demo-chk').checked = p.includeDemo;
   document.getElementById('include-live-chk').checked = p.includeLive;
+  const floodChk = document.getElementById('flood-limit-chk');
+  if (floodChk) floodChk.checked = Boolean(p.floodLimit);
   const selected = new Set(p.platforms);
   document.querySelectorAll('#platform-toggles input').forEach((x) => (x.checked = selected.has(x.value)));
   if (state.globalSitesCatalog.length) {
@@ -4649,6 +4686,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       minFactScore: Number(document.getElementById('min-fact-range').value),
       includeDemo: document.getElementById('include-demo-chk').checked,
       includeLive: document.getElementById('include-live-chk').checked,
+      floodLimit: Boolean(document.getElementById('flood-limit-chk')?.checked),
       autoRefresh: nextAutoRefresh,
       autoRefreshSeconds: nextAutoSeconds,
       rssFeeds: nextRssFeeds,

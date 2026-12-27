@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=66">
-  <script type="module" src="/assets/app-native.js?v=72"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=67">
+  <script type="module" src="/assets/app-native.js?v=74"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -79,6 +79,7 @@
             <button type="button" role="tab" id="tab-saved" aria-selected="false" data-feed-tab="saved" data-swipe-view="saved" class="tab-btn">
               <span data-i18n="tabs.saved">Saved</span> <span id="count-saved" class="pill-count">0</span>
             </button>
+            <button type="button" class="tab-btn tab-btn--lens" data-lens="video" data-swipe-view="video" aria-pressed="false" data-i18n="lens.video">Videos</button>
             <button type="button" class="tab-btn tab-btn--lens" data-lens="visual" data-swipe-view="visual" aria-pressed="false" data-i18n="lens.visual">Visual</button>
             <button type="button" class="tab-btn tab-btn--lens" data-lens="deep" data-swipe-view="deep" aria-pressed="false" data-i18n="lens.deep">Deep</button>
             <button type="button" role="tab" id="tab-sleeping" aria-selected="false" data-feed-tab="sleeping" class="tab-btn tab-btn--extra" hidden>
@@ -520,6 +521,7 @@
               <div class="source-choice-grid">
                 <label class="source-choice"><input id="include-demo-chk" type="checkbox" checked><span class="source-icon">✦</span><strong data-i18n="profile.curatedFeed">Curated feed</strong></label>
                 <label class="source-choice"><input id="include-live-chk" type="checkbox" checked><span class="source-icon">⚡</span><strong data-i18n="profile.liveFeeds">Live public feeds</strong></label>
+                <label class="source-choice"><input id="flood-limit-chk" type="checkbox"><span class="source-icon">🛡</span><strong>Anti-flood burst limit</strong></label>
               </div>
             </div>
 

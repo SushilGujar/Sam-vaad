@@ -64,7 +64,7 @@ export const STARTER_CONNECTOR_CODE = `// Samvad Connector SDK v1
 
 export async function fetchPosts(ctx) {
   const feed = await ctx.fetchFeed(ctx.config.feedUrl);
-  return (feed.items || []).slice(0, 5).map((item) => {
+  return (feed.items || []).map((item) => {
     const media = [];
     if (item.videoId && item.imageUrl) {
       media.push({ type: 'video_poster', url: item.link, thumbnail: item.imageUrl, alt: item.title });
@@ -114,7 +114,7 @@ export function parseFeedText(rawText, fallbackTitle = 'Custom Feed') {
       const parsed = JSON.parse(trimmed);
       const list = Array.isArray(parsed) ? parsed : (parsed.items || parsed.entries || []);
       const title = (!Array.isArray(parsed) && parsed.title) ? String(parsed.title) : fallbackTitle;
-      const items = list.slice(0, 12).map((it, idx) => {
+      const items = list.slice(0, 20).map((it, idx) => {
         const rawBody = it.content_text || stripHtmlToText(it.content_html || it.summary || '');
         return {
           id: String(it.id || it.url || `json-${stableId(`${title}:${idx}:${it.title || rawBody}`)}`),
@@ -140,7 +140,7 @@ export function parseFeedText(rawText, fallbackTitle = 'Custom Feed') {
   const rssItems = [...doc.querySelectorAll('channel > item, item')];
   if (rssItems.length) {
     const channelTitle = (doc.querySelector('channel > title')?.textContent || fallbackTitle).trim();
-    const items = rssItems.slice(0, 12).map((item, idx) => {
+    const items = rssItems.slice(0, 20).map((item, idx) => {
       const title = stripHtmlToText(item.querySelector('title')?.textContent || '');
       const link = (item.querySelector('link')?.textContent || '').trim();
       const descRaw = item.querySelector('description')?.textContent || item.getElementsByTagNameNS('*', 'encoded')[0]?.textContent || '';
@@ -186,7 +186,7 @@ export function parseFeedText(rawText, fallbackTitle = 'Custom Feed') {
   // Atom (YouTube channels, blogs, GitHub releases)
   const atomEntries = [...doc.querySelectorAll('entry')];
   const feedTitle = (doc.querySelector('feed > title, title')?.textContent || fallbackTitle).trim();
-  const items = atomEntries.slice(0, 12).map((entry, idx) => {
+  const items = atomEntries.slice(0, 20).map((entry, idx) => {
     const title = stripHtmlToText(entry.querySelector('title')?.textContent || '');
     const linkEl = entry.querySelector('link[href]');
     const link = (linkEl?.getAttribute('href') || '').trim();
@@ -361,7 +361,7 @@ export async function runConnectorInSandbox(connector, timeoutMs = 8000) {
       kindLabel === 'podcast' ? 'Podcast' : 'Custom'
     );
 
-    return rawItems.slice(0, 8).map((item, idx) => {
+    return rawItems.map((item, idx) => {
       const link = String(item.url || connector.feedUrl || '').trim();
       const validLink = /^https?:\/\//i.test(link) ? link : '';
       const text = String(item.text || item.title || '').trim();
@@ -402,7 +402,17 @@ export function loadCustomConnectors() {
       return seeded;
     }
     const raw = JSON.parse(rawStr || '[]');
-    return Array.isArray(raw) ? raw : [];
+    if (!Array.isArray(raw)) return [];
+    let upgraded = false;
+    const synced = raw.map((rec) => {
+      if (rec && typeof rec.code === 'string' && rec.code.includes('(feed.items || []).slice(0, 5)')) {
+        upgraded = true;
+        return { ...rec, code: STARTER_CONNECTOR_CODE };
+      }
+      return rec;
+    });
+    if (upgraded) saveCustomConnectors(synced);
+    return synced;
   } catch {
     return DEFAULT_SDK_STARTERS.map((s) => createConnectorRecord(s));
   }
