@@ -231,6 +231,7 @@ function attachViewTracking(card, postId) {
             if (state.viewedThisSession.has(id) || viewTimers.has(id)) continue;
             const t = setTimeout(async () => {
               viewTimers.delete(id);
+              if (document.visibilityState === 'hidden') return;
               const isPlayingMedia = Array.from(entry.target.querySelectorAll('video, audio')).some(
                 (m) => !m.paused && !m.ended
               );
@@ -246,7 +247,7 @@ function attachViewTracking(card, postId) {
               } catch {
                 // Non-fatal if backend offline
               }
-            }, 650);
+            }, 2500);
             viewTimers.set(id, t);
           } else if (viewTimers.has(id)) {
             clearTimeout(viewTimers.get(id));

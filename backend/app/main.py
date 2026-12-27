@@ -81,6 +81,7 @@ from app.services.store import (
     init_db,
     list_user_posts,
     record_post_view,
+    reset_stale_flood_lockouts_once,
     save_oauth_app_config,
     toggle_bookmark,
     toggle_follow,
@@ -219,6 +220,7 @@ async def api_settings_status(cfg: AIConfig) -> Dict[str, bool]:
 @app.on_event("startup")
 def _startup_init() -> None:
     init_db()
+    reset_stale_flood_lockouts_once()
     hydrate_env_from_store()
 
 

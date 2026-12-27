@@ -46,6 +46,7 @@ from app.services.connectors import (
     fetch_threads_posts_with_status,
     fetch_x_posts_with_status,
     get_curated_demo_posts,
+    get_global_content_sites,
     parse_raw_paste_text,
 )
 from app.services.dedup import canonicalize_text, deduplicate_posts
@@ -691,14 +692,36 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
     original_posts.sort(key=_post_sort_key, reverse=True)
 
     # Step 6: Per-author/source exponential flood limiter & anti-clumping spread
-    # Prevents any single noisy account or RSS wire (e.g. arXiv, bots, hyper-posters)
-    # from flooding the feed, applying exponential cooldown timeouts (15m -> 30m -> 1h -> ... -> 24h).
-    FLOOD_BURST_CAP = 2
+    # Prevents any single noisy account or unverified spammer from flooding the feed,
+    # while softly capping (without locking out) user-subscribed SDK channels, curated global RSS wires,
+    # verified publishers, and connected Facebook feeds.
+    FLOOD_BURST_CAP = 3
+    SOFT_SOURCE_CAP = 3
     FOLLOWED_BURST_CAP = 4
+    curated_rss_names = {s["name"].strip().lower() for s in get_global_content_sites()} | {
+        "bbc news",
+        "the washington post",
+    }
 
     def _source_key(p: ProcessedPost) -> str:
         ident = (p.author_handle or p.author or p.platform.value).strip().lower()
         return f"{p.platform.value}:{ident}"
+
+    def _raw_is_soft_capped(raw_p: RawPost) -> bool:
+        meta = raw_p.metadata or {}
+        if meta.get("sdk_connector_id"):
+            return True
+        if raw_p.platform == Platform.FACEBOOK:
+            return True
+        if raw_p.author_verified:
+            return True
+        if raw_p.platform == Platform.RSS and (raw_p.author or "").strip().lower() in curated_rss_names:
+            return True
+        return False
+
+    soft_capped_post_ids = {
+        cl.canonical_post.id for cl in awake_clusters if _raw_is_soft_capped(cl.canonical_post)
+    }
 
     def _fmt_timeout(seconds: int) -> str:
         if seconds >= 3600:
@@ -725,6 +748,12 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             source_allowed_quota[src_key] = FOLLOWED_BURST_CAP
             if len(group) > FOLLOWED_BURST_CAP:
                 source_reason_map[src_key] = f"burst cap ({FOLLOWED_BURST_CAP} per refresh)"
+            continue
+        if any(p.id in soft_capped_post_ids for p in group):
+            soft_cap = 4 if sample.platform == Platform.FACEBOOK else SOFT_SOURCE_CAP
+            source_allowed_quota[src_key] = soft_cap
+            if len(group) > soft_cap:
+                source_reason_map[src_key] = f"per-refresh cap ({soft_cap} per refresh)"
             continue
 
         rl = rate_limits.get(src_key)

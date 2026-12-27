@@ -599,7 +599,7 @@ CURATED_RSS_BEATS: List[List[Tuple[str, str, str]]] = [
 ]
 
 _RSS_SITE_CACHE: Dict[str, Tuple[float, List[RawPost]]] = {}
-_RSS_CACHE_TTL_SECONDS = 45.0
+_RSS_CACHE_TTL_SECONDS = 25.0
 
 
 def get_global_content_sites() -> List[Dict[str, str]]:
@@ -686,15 +686,17 @@ async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[
                     merged_entries.append((entry, from_feed_view))
 
             if token and not q:
+                timeline_limit = min(limit, 8)
                 resp = await client.get(
                     "https://bsky.social/xrpc/app.bsky.feed.getTimeline",
-                    params={"limit": limit},
+                    params={"limit": timeline_limit},
                     headers={"Authorization": f"Bearer {token}"},
                 )
                 if resp.status_code == 200:
                     _add_bsky(resp.json().get("feed", []), True)
 
-            if len(merged_entries) < limit:
+            target_total = max(limit, 18) if (token and not q) else limit
+            if len(merged_entries) < target_total:
                 if q:
                     resp = await client.get(
                         "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts",
@@ -703,7 +705,7 @@ async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[
                     if resp.status_code == 200:
                         _add_bsky(resp.json().get("posts", []), False)
                 else:
-                    hot_limit = max(3, int(limit * 0.65))
+                    hot_limit = max(6, int(limit * 0.65))
                     resp = await client.get(
                         "https://public.api.bsky.app/xrpc/app.bsky.feed.getFeed",
                         params={
@@ -713,8 +715,8 @@ async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[
                     )
                     if resp.status_code == 200:
                         _add_bsky(resp.json().get("feed", []), True)
-                    remaining_slots = max(2, limit - len(merged_entries))
-                    if len(merged_entries) < limit:
+                    remaining_slots = max(4, target_total - len(merged_entries))
+                    if len(merged_entries) < target_total:
                         beat_query = BLUESKY_DISCOVERY_QUERIES[_next_rotation_step() % len(BLUESKY_DISCOVERY_QUERIES)]
                         search_resp = await client.get(
                             "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts",
@@ -964,17 +966,24 @@ async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple
                         if rid:
                             seen_ids.add(rid)
                         rows.append(item_r)
-            if token_rec and not q and len(rows) < limit:
-                pub_resp = await client.get(f"https://{host}/api/v1/timelines/public", params={"limit": limit})
-                if pub_resp.status_code == 200:
-                    for r in pub_resp.json():
+            if token_rec and not q and len(rows) < limit + 6:
+                tag_a = MASTODON_DISCOVERY_TAGS[_next_rotation_step() % len(MASTODON_DISCOVERY_TAGS)]
+                extra_resps = await asyncio.gather(
+                    client.get(f"https://{host}/api/v1/timelines/public", params={"limit": max(6, limit // 2)}),
+                    client.get(f"https://mastodon.social/api/v1/timelines/tag/{tag_a}", params={"limit": 6}),
+                    return_exceptions=True,
+                )
+                for extra_resp in extra_resps:
+                    if isinstance(extra_resp, Exception) or extra_resp.status_code != 200:
+                        continue
+                    for r in extra_resp.json():
                         rid = str(r.get("id") or "")
                         if rid and rid in seen_ids:
                             continue
                         if rid:
                             seen_ids.add(rid)
                         rows.append(r)
-                    resp = pub_resp
+                    resp = extra_resp
             if not rows and (resp is None or resp.status_code != 200):
                 code = resp.status_code if resp is not None else "unknown"
                 return [], {"status": "error", "detail": f"HTTP {code}", "count": 0}
@@ -1303,7 +1312,7 @@ async def fetch_reddit_posts(query: str, limit: int = 8) -> List[RawPost]:
 
 async def fetch_rss_posts_with_status(
     feed_urls: Optional[List[str]] = None,
-    limit: int = 2,
+    limit: int = 5,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
     if feed_urls is not None and len(feed_urls) == 0:
         return [], {"status": "ok", "count": 0, "sites": [], "site_count": 0, "detail": "no sites selected"}

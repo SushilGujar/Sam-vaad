@@ -473,6 +473,41 @@ class TestVerityFeedPipeline(unittest.TestCase):
                 self.assertEqual(len(kept_flood_2), 0)
                 self.assertEqual(len(kept_normal_2), 1)
                 self.assertEqual(list_source_rate_limits()["rss:floodwire"]["strikes"], 1)
+
+                # 3. SDK channels & curated RSS sites are soft-capped per refresh without exponential lockout
+                sdk_topics = [
+                    "Visualizing Fourier series epicycles on complex periodic waveforms.",
+                    "Quaternions and four-dimensional hypersphere rotations explained geometrically.",
+                    "Information entropy bounds for optimal prefix compression codes.",
+                    "Navier-Stokes vorticity conservation along incompressible fluid streamlines.",
+                    "RSA modular exponentiation and Euler totient group orbits.",
+                ]
+                sdk_batch = [
+                    RawPost(
+                        id=f"sdk-yt-{i}",
+                        platform=Platform.RSS,
+                        author="3Blue1Brown",
+                        author_handle="@3blue1brown",
+                        text=txt,
+                        metadata={"sdk_connector_id": "starter-yt-3b1b", "topic": "Science"},
+                    )
+                    for i, txt in enumerate(sdk_topics, start=1)
+                ]
+                for _ in range(2):
+                    sdk_res = asyncio.run(
+                        process_feed(
+                            FeedRequest(
+                                target_language="en",
+                                include_demo=False,
+                                include_live=False,
+                                custom_posts=sdk_batch,
+                                min_fact_score=0,
+                            )
+                        )
+                    )
+                    kept_sdk = [p for p in sdk_res.original_posts if p.author == "3Blue1Brown"]
+                    self.assertEqual(len(kept_sdk), 3)
+                self.assertNotIn("rss:@3blue1brown", list_source_rate_limits())
             finally:
                 if prev is None:
                     os.environ.pop("SAMVAD_DB_PATH", None)

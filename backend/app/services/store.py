@@ -1093,3 +1093,27 @@ def clear_source_rate_limit(source_key: str) -> None:
     init_db()
     with _connect() as conn:
         conn.execute("DELETE FROM source_rate_limits WHERE source_key = ?", (source_key,))
+
+
+def reset_stale_flood_lockouts_once() -> None:
+    """One-time reset of legacy runaway flood lockouts caused by strict RSS/SDK caps."""
+    init_db()
+    migration_key = "migration:flood_limits_v2"
+    with _connect() as conn:
+        done = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?",
+            (migration_key,),
+        ).fetchone()
+        if done:
+            return
+        conn.execute(
+            "DELETE FROM source_rate_limits WHERE strikes >= 2 OR source_key LIKE 'rss:%' OR source_key LIKE 'facebook:%'"
+        )
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, 'done', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (migration_key, datetime.now(timezone.utc).isoformat()),
+        )
