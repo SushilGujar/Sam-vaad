@@ -37,6 +37,7 @@ from app.services.store import (
     upsert_post_fingerprints,
 )
 from app.services.connectors import (
+    canonical_image_key,
     fetch_bluesky_posts_with_status,
     fetch_facebook_posts_with_status,
     fetch_instagram_posts_with_status,
@@ -47,6 +48,7 @@ from app.services.connectors import (
     fetch_x_posts_with_status,
     get_curated_demo_posts,
     get_global_content_sites,
+    image_resolution_score,
     parse_raw_paste_text,
 )
 from app.services.dedup import canonicalize_text, deduplicate_posts
@@ -89,6 +91,28 @@ def normalize_media(post: RawPost) -> tuple[str, List[Dict[str, object]]]:
         media.append({"type": kind, "url": str(direct_url), "thumbnail": metadata.get("thumbnail"), "alt": metadata.get("alt") or ""})
 
     if media:
+        deduped_media: List[Dict[str, object]] = []
+        image_slot_by_key: Dict[str, int] = {}
+        seen_non_img: set[tuple[str, str]] = set()
+        for item in media:
+            m_type = str(item.get("type") or "image")
+            m_url = str(item.get("url") or "")
+            if m_type == "image":
+                img_key = canonical_image_key(m_url) or m_url
+                idx = image_slot_by_key.get(img_key)
+                if idx is None:
+                    image_slot_by_key[img_key] = len(deduped_media)
+                    deduped_media.append(item)
+                else:
+                    prev_url = str(deduped_media[idx].get("url") or "")
+                    if image_resolution_score(m_url) > image_resolution_score(prev_url):
+                        deduped_media[idx] = item
+            else:
+                non_img_key = (m_type, m_url)
+                if non_img_key not in seen_non_img:
+                    seen_non_img.add(non_img_key)
+                    deduped_media.append(item)
+        media = deduped_media
         distinct_types = {str(item["type"]) for item in media}
         media_type = next(iter(distinct_types)) if len(distinct_types) == 1 else "mixed"
 

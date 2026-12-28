@@ -8,7 +8,7 @@ import {
   resolveAndAddConnector,
   runConnectorInSandbox,
   saveCustomConnectors,
-} from './connector-sdk.js?v=3';
+} from './connector-sdk.js?v=4';
 
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
@@ -869,6 +869,22 @@ function ensureHlsLibrary() {
   return _hlsLoadPromise;
 }
 
+function applyImageFallbackChain(img, onAllFailed) {
+  img.addEventListener('error', () => {
+    const cur = img.getAttribute('src') || '';
+    if (/\/maxresdefault\.jpg/i.test(cur)) {
+      img.src = cur.replace(/\/maxresdefault\.jpg/i, '/hqdefault.jpg');
+      return;
+    }
+    if (/ichef\.bbci\.co\.uk\/ace\/(standard|ws)\/976\//i.test(cur)) {
+      img.src = cur.replace(/(ichef\.bbci\.co\.uk\/ace\/(?:standard|ws))\/976\//i, '$1/240/');
+      return;
+    }
+    if (typeof onAllFailed === 'function') onAllFailed();
+    else img.remove();
+  });
+}
+
 function buildVideoPosterFallback(targetUrl, thumbnail, label = 'Watch video ↗') {
   const a = el('a', {
     className: 'post-media__link post-media__video-poster',
@@ -879,15 +895,55 @@ function buildVideoPosterFallback(targetUrl, thumbnail, label = 'Watch video ↗
   });
   if (thumbnail && isValidExternalUrl(thumbnail)) {
     const img = el('img', { className: 'post-media__image', src: thumbnail, alt: label, loading: 'lazy' });
-    img.addEventListener('error', () => img.remove());
+    applyImageFallbackChain(img);
     a.append(img);
   }
   a.append(el('span', { className: 'video-poster-play', textContent: `▶ ${label}` }));
   return a;
 }
 
+function canonicalImageKey(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    let path = u.pathname
+      .replace(/\/ace\/(?:standard|ws)\/\d+\//, '/ace/standard/<w>/')
+      .replace(/\/news\/\d+\//, '/news/<w>/')
+      .replace(/\/image\/fetch\/[^/]+\//, '/image/fetch/<opts>/')
+      .replace(/\/media_attachments\/files\/([^?#]+?)\/(?:small|original)\//, '/media_attachments/files/$1/<size>/')
+      .replace(/-\d{2,4}x\d{2,4}(?=\.[a-z]{3,4}$)/i, '');
+    return `${u.hostname.toLowerCase()}${path}`;
+  } catch {
+    return String(rawUrl || '').split('?')[0];
+  }
+}
+
+function imageResolutionScore(rawUrl) {
+  const m = String(rawUrl || '').match(/[?&](?:width|w|imwidth|s)=(\d{2,4})\b|\/(?:standard|ws|news)\/(\d{2,4})\//i);
+  if (m) return Number(m[1] || m[2] || 0);
+  if (String(rawUrl || '').includes('/original/')) return 2000;
+  if (String(rawUrl || '').includes('/small/')) return 240;
+  return 0;
+}
+
 function renderMediaGallery(post, items) {
-  const imageItems = items
+  const dedupedItems = [];
+  const imgSlotByKey = new Map();
+  for (const item of items) {
+    if (!item || !item.url) continue;
+    if (item.type === 'image') {
+      const key = canonicalImageKey(item.url) || item.url;
+      const existingIdx = imgSlotByKey.get(key);
+      if (existingIdx === undefined) {
+        imgSlotByKey.set(key, dedupedItems.length);
+        dedupedItems.push(item);
+      } else if (imageResolutionScore(item.url) > imageResolutionScore(dedupedItems[existingIdx].url)) {
+        dedupedItems[existingIdx] = item;
+      }
+    } else {
+      dedupedItems.push(item);
+    }
+  }
+  const imageItems = dedupedItems
     .filter((item) => item.type === 'image' && item.url)
     .map((item) => ({
       url: item.url,
@@ -898,7 +954,7 @@ function renderMediaGallery(post, items) {
   const grid = el('div', { className: `post-media${isGallery ? ' post-media--gallery' : ''}` });
   let imgIdx = 0;
 
-  for (const item of items.slice(0, 5)) {
+  for (const item of dedupedItems.slice(0, 5)) {
     if (!item.url) continue;
     if (item.type === 'video') {
       const fallbackUrl = isValidExternalUrl(post.url) ? post.url : item.url;
@@ -961,7 +1017,7 @@ function renderMediaGallery(post, items) {
         });
         if (item.thumbnail && isValidExternalUrl(item.thumbnail)) {
           const img = el('img', { className: 'post-media__image', src: item.thumbnail, alt: item.alt || 'Video preview', loading: 'lazy' });
-          img.addEventListener('error', () => img.remove());
+          applyImageFallbackChain(img);
           posterBtn.append(img);
         }
         posterBtn.append(el('span', { className: 'video-poster-play', textContent: '▶ Play video' }));
@@ -1010,7 +1066,7 @@ function renderMediaGallery(post, items) {
         'aria-label': item.alt ? `Preview image: ${item.alt}` : 'Preview image full size',
       });
       const img = el('img', { className: 'post-media__image', src: item.url, alt: item.alt || 'Post image', loading: 'lazy' });
-      img.addEventListener('error', () => btn.remove());
+      applyImageFallbackChain(img, () => btn.remove());
       btn.append(img);
       btn.addEventListener('click', () => openMediaLightbox(imageItems, myIndex, post.url || item.url));
       grid.append(btn);
@@ -2327,10 +2383,16 @@ async function compressComposeImage(file) {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Could not read image'));
     reader.onload = () => {
+      const rawDataUrl = String(reader.result || '');
+      // Preserve untouched original file bytes and full resolution when already within server limit
+      if (rawDataUrl.length <= 1_350_000) {
+        resolve(rawDataUrl);
+        return;
+      }
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
-        const maxSide = 1400;
+        const maxSide = 2560;
         let { width, height } = img;
         if (width > maxSide || height > maxSide) {
           const ratio = Math.min(maxSide / width, maxSide / height);
@@ -2342,17 +2404,17 @@ async function compressComposeImage(file) {
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          resolve(String(reader.result || ''));
+          resolve(rawDataUrl);
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        let out = canvas.toDataURL('image/webp', 0.84);
+        let out = canvas.toDataURL('image/webp', 0.92);
         if (!out.startsWith('data:image/webp')) {
-          out = canvas.toDataURL('image/jpeg', 0.84);
+          out = canvas.toDataURL('image/jpeg', 0.92);
         }
         resolve(out);
       };
-      img.src = String(reader.result || '');
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   });

@@ -317,6 +317,41 @@ class TestConnectors(unittest.TestCase):
         self.assertIn("HLSPlaylist.m3u8", r_posts[0].metadata["media"][0]["url"])
         self.assertEqual(r_posts[0].metadata["media"][0]["thumbnail"], "")
 
+        # Multi-resolution RSS media tags for the same photo must collapse to 1 highest-resolution image
+        guardian_xml = """<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+          <channel><title>World News</title>
+            <item>
+              <title>Hospital daycare centre opens</title>
+              <link>https://www.theguardian.com/world/2026/dec/27/daycare</link>
+              <description>A daycare centre operated by a top maternity hospital.</description>
+              <media:content width="140" url="https://i.guim.co.uk/img/media/abc123/0_0_2000_1600/master/2000.jpg?width=140&amp;quality=85&amp;s=aaa" />
+              <media:content width="460" url="https://i.guim.co.uk/img/media/abc123/0_0_2000_1600/master/2000.jpg?width=460&amp;quality=85&amp;s=bbb" />
+              <media:content width="700" url="https://i.guim.co.uk/img/media/abc123/0_0_2000_1600/master/2000.jpg?width=700&amp;quality=85&amp;s=ccc" />
+            </item>
+          </channel>
+        </rss>"""
+        parsed_rss = _parse_xml_feed_items(guardian_xml, platform=Platform.RSS, default_author="The Guardian", limit=5)
+        self.assertEqual(len(parsed_rss), 1)
+        rss_imgs = parsed_rss[0].metadata.get("media", [])
+        self.assertEqual(len(rss_imgs), 1)
+        self.assertIn("width=700", rss_imgs[0]["url"])
+
+        # Unsigned BBC 240px RSS thumbnail upgrades to crisp 976px original resolution
+        bbc_xml = """<?xml version="1.0" encoding="utf-8"?>
+        <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+          <channel><title>BBC World</title>
+            <item>
+              <title>Ocean sensor array deployed</title>
+              <link>https://www.bbc.com/news/articles/sensor-array</link>
+              <description>Deep-ocean array begins continuous telemetry.</description>
+              <media:thumbnail width="240" height="135" url="https://ichef.bbci.co.uk/ace/standard/240/cpsprodpb/780b/live/sample.jpg" />
+            </item>
+          </channel>
+        </rss>"""
+        parsed_bbc = _parse_xml_feed_items(bbc_xml, platform=Platform.RSS, default_author="BBC World", limit=5)
+        self.assertIn("/ace/standard/976/", parsed_bbc[0].metadata["media"][0]["url"])
+
     def test_x_connector_expands_urls_and_connectors_status_endpoint(self) -> None:
         prev_x = os.environ.get("X_BEARER_TOKEN")
         try:

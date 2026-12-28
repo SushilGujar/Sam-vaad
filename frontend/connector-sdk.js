@@ -160,13 +160,22 @@ export function parseFeedText(rawText, fallbackTitle = 'Custom Feed') {
         if (t.startsWith('audio/') || /\.(mp3|m4a|ogg|opus|aac)(\?|$)/i.test(u)) audioUrl = audioUrl || u;
         else if (t.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(u)) imageUrl = imageUrl || u;
       }
+      let bestImageWidth = -1;
       for (const mNode of [...item.getElementsByTagNameNS('*', 'thumbnail'), ...item.getElementsByTagNameNS('*', 'content')]) {
         const u = (mNode.getAttribute('url') || '').trim();
         if (!u) continue;
         const t = (mNode.getAttribute('type') || '').toLowerCase();
         const med = (mNode.getAttribute('medium') || '').toLowerCase();
         if (med === 'audio' || t.startsWith('audio/')) audioUrl = audioUrl || u;
-        else if (!imageUrl) imageUrl = u;
+        else {
+          const wAttr = Number(mNode.getAttribute('width') || 0);
+          const qMatch = u.match(/[?&](?:width|w|imwidth)=(\d{2,4})\b/i);
+          const wScore = wAttr || (qMatch ? Number(qMatch[1]) : 0);
+          if (!imageUrl || wScore > bestImageWidth) {
+            imageUrl = u;
+            bestImageWidth = wScore;
+          }
+        }
       }
       return {
         id: String(item.querySelector('guid')?.textContent || link || `${idx}-${title}`).trim(),
@@ -204,8 +213,11 @@ export function parseFeedText(rawText, fallbackTitle = 'Custom Feed') {
     const videoId = (entry.getElementsByTagNameNS('*', 'videoId')[0]?.textContent || '').trim();
     let imageUrl = '';
     const thumbEl = entry.getElementsByTagNameNS('*', 'thumbnail')[0];
-    if (thumbEl?.getAttribute('url')) imageUrl = thumbEl.getAttribute('url').trim();
-    else if (videoId) imageUrl = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+    if (videoId) {
+      imageUrl = `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`;
+    } else if (thumbEl?.getAttribute('url')) {
+      imageUrl = thumbEl.getAttribute('url').trim();
+    }
     return {
       id: String(entry.querySelector('id')?.textContent || link || `${idx}-${title}`).trim(),
       title,

@@ -1084,9 +1084,73 @@ def _clean_rss_description(raw_html: str) -> Tuple[str, int, int]:
     return text, points, comments
 
 
+def canonical_image_key(raw_url: str) -> str:
+    """Normalize CDN image URLs across resize/width variants so the same photo deduplicates cleanly."""
+    from urllib.parse import urlsplit
+
+    raw = (raw_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        host = (parts.netloc or "").lower()
+        path = parts.path or ""
+        # Normalize known responsive image CDN path tokens
+        path = re.sub(r"/ace/(?:standard|ws)/\d+/", "/ace/standard/<w>/", path)
+        path = re.sub(r"/news/\d+/", "/news/<w>/", path)
+        path = re.sub(r"/image/fetch/[^/]+/", "/image/fetch/<opts>/", path)
+        path = re.sub(r"/media_attachments/files/([^?#]+?)/(?:small|original)/", r"/media_attachments/files/\1/<size>/", path)
+        path = re.sub(r"-\d{2,4}x\d{2,4}(?=\.[a-z]{3,4}$)", "", path, flags=re.I)
+        return f"{host}{path}"
+    except Exception:
+        return raw.split("?", 1)[0]
+
+
+def image_resolution_score(raw_url: str, width_hint: Optional[str] = None) -> int:
+    """Estimate image pixel width from XML hints, query params, or CDN path tokens."""
+    if width_hint and str(width_hint).strip().isdigit():
+        return int(str(width_hint).strip())
+    m_q = re.search(r"[?&](?:width|w|imwidth|s)=(\d{2,4})\b", raw_url or "", re.I)
+    if m_q:
+        return int(m_q.group(1))
+    m_path = re.search(r"/(?:standard|ws|news)/(\d{2,4})/|_(\d{2,4})x\d{2,4}\b|-(\d{2,4})x\d{2,4}\.", raw_url or "", re.I)
+    if m_path:
+        for grp in m_path.groups():
+            if grp:
+                return int(grp)
+    if "/original/" in (raw_url or ""):
+        return 2000
+    if "/small/" in (raw_url or ""):
+        return 240
+    return 0
+
+
+def upgrade_original_image_url(raw_url: str) -> str:
+    """Upgrade known unsigned CDN thumbnail URLs (BBC ichef, YouTube i.ytimg) to full resolution."""
+    url = (raw_url or "").strip()
+    if not url:
+        return url
+    # BBC ichef unsigned paths often default RSS feeds to tiny 240px thumbnails
+    url = re.sub(
+        r"^(https?://ichef\.bbci\.co\.uk/ace/(?:standard|ws))/\d{2,3}/",
+        r"\1/976/",
+        url,
+        flags=re.I,
+    )
+    # YouTube unsigned video thumbnails in RSS/Atom default to 480x360 letterboxed hqdefault
+    url = re.sub(
+        r"^(https?://i\d?\.ytimg\.com/vi/[^/]+)/(?:mqdefault|hqdefault)\.jpg(\?.*)?$",
+        r"\1/maxresdefault.jpg\2",
+        url,
+        flags=re.I,
+    )
+    return url
+
+
 def _extract_rss_media(elem: ET.Element, alt: str = "") -> List[Dict[str, Any]]:
     media: List[Dict[str, Any]] = []
-    seen: set[str] = set()
+    seen_audio: set[str] = set()
+    best_images: Dict[str, Tuple[int, int, str]] = {}
     img_exts = (".jpg", ".jpeg", ".png", ".webp", ".gif")
     audio_exts = (".mp3", ".m4a", ".ogg", ".opus", ".aac", ".wav")
     for child in elem.iter():
@@ -1094,18 +1158,25 @@ def _extract_rss_media(elem: ET.Element, alt: str = "") -> List[Dict[str, Any]]:
         if local_tag not in {"content", "thumbnail", "enclosure"}:
             continue
         url = (child.attrib.get("url") or "").strip()
-        if not url.startswith(("http://", "https://")) or url in seen:
+        if not url.startswith(("http://", "https://")):
             continue
         mime = (child.attrib.get("type") or "").lower()
         medium = (child.attrib.get("medium") or "").lower()
         path_lower = url.split("?")[0].lower()
         if local_tag == "thumbnail" or medium == "image" or mime.startswith("image/") or path_lower.endswith(img_exts):
-            seen.add(url)
-            media.append({"type": "image", "url": url, "alt": alt})
+            upgraded_url = upgrade_original_image_url(url)
+            img_key = canonical_image_key(upgraded_url) or upgraded_url
+            res_score = image_resolution_score(upgraded_url, child.attrib.get("width"))
+            tag_pri = 2 if local_tag in {"content", "enclosure"} else 1
+            prev = best_images.get(img_key)
+            if prev is None or (res_score, tag_pri) > (prev[0], prev[1]):
+                best_images[img_key] = (res_score, tag_pri, upgraded_url)
             continue
-        if medium == "audio" or mime.startswith("audio/") or path_lower.endswith(audio_exts):
-            seen.add(url)
+        if (medium == "audio" or mime.startswith("audio/") or path_lower.endswith(audio_exts)) and url not in seen_audio:
+            seen_audio.add(url)
             media.append({"type": "audio", "url": url, "alt": alt})
+    for _, _, img_url in best_images.values():
+        media.append({"type": "image", "url": img_url, "alt": alt})
     return media[:2]
 
 

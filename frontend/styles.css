@@ -1292,8 +1292,9 @@
   .post-media__image {
     display: block;
     inline-size: 100%;
-    max-block-size: 24rem;
-    object-fit: cover;
+    block-size: auto;
+    max-block-size: min(80vh, 46rem);
+    object-fit: contain;
   }
   .post-media__video,
   .post-media__audio {
@@ -1302,7 +1303,7 @@
   }
   .post-media__video {
     block-size: auto;
-    max-block-size: 24rem;
+    max-block-size: min(80vh, 46rem);
     background: #000;
   }
   .post-media__embed-wrap {
@@ -4994,8 +4995,9 @@
   }
   .reader-hero-img {
     inline-size: 100%;
-    max-block-size: 20rem;
-    object-fit: cover;
+    block-size: auto;
+    max-block-size: min(70vh, 36rem);
+    object-fit: contain;
     border-radius: 0.7rem;
   }
   .reader-paragraph {

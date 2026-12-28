@@ -107,13 +107,22 @@
     const seen = new Set();
     for (const img of container.querySelectorAll('img[src]')) {
       if (img.closest('.verity-toolbar')) continue;
-      const src = img.currentSrc || img.src || '';
-      if (!src || src.startsWith('data:') || seen.has(src)) continue;
-      if (srcMatchers.length && !srcMatchers.some((m) => src.includes(m))) continue;
+      const rawSrc = img.currentSrc || img.src || '';
+      if (!rawSrc || rawSrc.startsWith('data:')) continue;
+      if (srcMatchers.length && !srcMatchers.some((m) => rawSrc.includes(m))) continue;
       const w = img.naturalWidth || img.clientWidth || 0;
       const h = img.naturalHeight || img.clientHeight || 0;
       if (w > 0 && w < minWidth) continue;
       if (h > 0 && h < 120) continue;
+      let src = rawSrc;
+      if (src.includes('pbs.twimg.com/media/')) {
+        try {
+          const parsedUrl = new URL(src);
+          parsedUrl.searchParams.set('name', 'orig');
+          src = parsedUrl.toString();
+        } catch {}
+      }
+      if (seen.has(src)) continue;
       seen.add(src);
       media.push({
         type: 'image',
