@@ -599,7 +599,7 @@ CURATED_RSS_BEATS: List[List[Tuple[str, str, str]]] = [
 ]
 
 _RSS_SITE_CACHE: Dict[str, Tuple[float, List[RawPost]]] = {}
-_RSS_CACHE_TTL_SECONDS = 25.0
+_RSS_CACHE_TTL_SECONDS = 180.0
 
 
 def get_global_content_sites() -> List[Dict[str, str]]:

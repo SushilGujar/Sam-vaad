@@ -3,7 +3,7 @@
 // podcasts, JSON feeds, or arbitrary niche sites via sandboxed Web Workers.
 
 const STORAGE_CUSTOM_CONNECTORS = 'samvad_custom_connectors';
-const SDK_CACHE_TTL_MS = 60_000;
+const SDK_CACHE_TTL_MS = 180_000;
 const _sdkResultCache = new Map();
 
 export const DEFAULT_SDK_STARTERS = [

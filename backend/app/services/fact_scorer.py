@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 
 from app.schemas import AIConfig, FactBreakdown, RawPost
+from app.services.store import get_cached_fact_refinement, save_cached_fact_refinement
+
+_FACT_LLM_CACHE: Dict[str, Tuple[int, str, List[str], str, bool, List[Dict[str, str]]]] = {}
+_MAX_FACT_LLM_CACHE = 1500
+_FACT_COOLDOWN_UNTIL: Dict[str, float] = {}
+_FACT_COOLDOWN_SECONDS = 120.0
 
 HIGH_TRUST_DOMAINS = {
     "arxiv.org",
@@ -238,6 +246,39 @@ async def refine_fact_score_with_llm(
     gemini_key = (ai_config.gemini_api_key if ai_config else None) or os.getenv("GEMINI_API_KEY")
     xai_key = (ai_config.xai_api_key if ai_config else None) or os.getenv("XAI_API_KEY")
     openai_key = (ai_config.openai_api_key if ai_config else None) or os.getenv("OPENAI_API_KEY")
+    if not (gemini_key or xai_key or openai_key):
+        return None
+
+    provider_tag = (
+        f"gemini:{hashlib.sha1(gemini_key.encode('utf-8')).hexdigest()[:8]}" if gemini_key
+        else f"grok:{os.getenv('GROK_MODEL', 'grok-3-mini')}:{hashlib.sha1(xai_key.encode('utf-8')).hexdigest()[:8]}" if xai_key
+        else f"openai:{hashlib.sha1(openai_key.encode('utf-8')).hexdigest()[:8]}"
+    )
+    db_scope = os.getenv("SAMVAD_DB_PATH", "")
+    persist_key = hashlib.sha256(f"{provider_tag}|{text[:1500]}".encode("utf-8")).hexdigest()
+    mem_key = f"{db_scope}|{persist_key}"
+    if mem_key in _FACT_LLM_CACHE:
+        return _FACT_LLM_CACHE[mem_key]
+    if ai_config is None:
+        try:
+            persisted = get_cached_fact_refinement(persist_key)
+            if persisted is not None:
+                _FACT_LLM_CACHE[mem_key] = persisted
+                return persisted
+        except Exception:
+            pass
+
+    def _store_fact_result(res_tuple: Tuple[int, str, List[str], str, bool, List[Dict[str, str]]]) -> Tuple[int, str, List[str], str, bool, List[Dict[str, str]]]:
+        if len(_FACT_LLM_CACHE) >= _MAX_FACT_LLM_CACHE:
+            for old_k in list(_FACT_LLM_CACHE.keys())[: _MAX_FACT_LLM_CACHE // 5]:
+                _FACT_LLM_CACHE.pop(old_k, None)
+        _FACT_LLM_CACHE[mem_key] = res_tuple
+        if ai_config is None:
+            try:
+                save_cached_fact_refinement(persist_key, *res_tuple)
+            except Exception:
+                pass
+        return res_tuple
 
     grounded_prompt = (
         "Use Google Search to fact-check the verifiable claims in this social post against live web sources. "
@@ -254,7 +295,8 @@ async def refine_fact_score_with_llm(
         f"Citation baseline: {base_score}. Post:\n{text[:1500]}"
     )
 
-    if gemini_key:
+    now_mono = time.monotonic()
+    if gemini_key and now_mono >= _FACT_COOLDOWN_UNTIL.get("gemini", 0.0):
         try:
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -297,15 +339,15 @@ async def refine_fact_score_with_llm(
                             summary = f"Ungrounded AI estimate ({sc}/100): {summary_raw}" if summary_raw else f"Ungrounded AI estimate ({sc}/100)."
                             engine = "gemini-2.5-flash-ungrounded"
                         claims = [str(c) for c in (parsed.get("claims") or base_claims)[:3]]
-                        return sc, summary, claims, engine, is_grounded, sources
+                        return _store_fact_result((sc, summary, claims, engine, is_grounded, sources))
         except Exception:
-            pass
+            _FACT_COOLDOWN_UNTIL["gemini"] = time.monotonic() + _FACT_COOLDOWN_SECONDS
 
-    if xai_key:
+    if xai_key and time.monotonic() >= _FACT_COOLDOWN_UNTIL.get("grok", 0.0):
         try:
             from openai import AsyncOpenAI
 
-            grok_model = os.getenv("GROK_MODEL", "grok-2").strip() or "grok-2"
+            grok_model = os.getenv("GROK_MODEL", "grok-3-mini").strip() or "grok-3-mini"
             client = AsyncOpenAI(api_key=xai_key, base_url="https://api.x.ai/v1", timeout=8.0)
             resp = await client.chat.completions.create(
                 model=grok_model,
@@ -321,11 +363,11 @@ async def refine_fact_score_with_llm(
             summary_raw = str(parsed.get("summary", "")).strip()
             summary = f"Ungrounded AI estimate ({sc}/100): {summary_raw}" if summary_raw else f"Ungrounded AI estimate ({sc}/100)."
             claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
-            return sc, summary, claims, f"{grok_model}-ungrounded", False, []
+            return _store_fact_result((sc, summary, claims, f"{grok_model}-ungrounded", False, []))
         except Exception:
-            pass
+            _FACT_COOLDOWN_UNTIL["grok"] = time.monotonic() + _FACT_COOLDOWN_SECONDS
 
-    if openai_key:
+    if openai_key and time.monotonic() >= _FACT_COOLDOWN_UNTIL.get("openai", 0.0):
         try:
             from openai import AsyncOpenAI
 
@@ -344,9 +386,9 @@ async def refine_fact_score_with_llm(
             summary_raw = str(parsed.get("summary", "")).strip()
             summary = f"Ungrounded AI estimate ({sc}/100): {summary_raw}" if summary_raw else f"Ungrounded AI estimate ({sc}/100)."
             claims = [str(c) for c in parsed.get("claims", base_claims)[:3]]
-            return sc, summary, claims, "gpt-4o-mini-ungrounded", False, []
+            return _store_fact_result((sc, summary, claims, "gpt-4o-mini-ungrounded", False, []))
         except Exception:
-            pass
+            _FACT_COOLDOWN_UNTIL["openai"] = time.monotonic() + _FACT_COOLDOWN_SECONDS
 
     return None
 

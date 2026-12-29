@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -72,6 +73,7 @@ from app.services.pipeline import process_feed
 from app.services.reader import fetch_and_extract_article, fetch_public_text_resource
 from app.services.store import (
     add_community_note,
+    clear_llm_caches,
     create_user_post,
     delete_oauth_app_config,
     endorse_post,
@@ -108,6 +110,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 
 @app.get("/api/health")
@@ -791,6 +794,7 @@ async def api_admin_update_config(req: AdminConfigUpdateRequest, request: Reques
     ai_keys = {"XAI_API_KEY", "GROK_MODEL", "GEMINI_API_KEY", "OPENAI_API_KEY", "GOOGLE_TRANSLATE_API_KEY"}
     if ai_keys.intersection(updated) or ai_keys.intersection(cleared):
         _TRANSLATION_CACHE.clear()
+        clear_llm_caches()
 
     if "THREADS_APP_ID" in cleared:
         delete_oauth_app_config("threads")
@@ -818,12 +822,13 @@ if FRONTEND_DIR.exists():
     @app.middleware("http")
     async def disable_static_cache(request, call_next):
         response = await call_next(request)
-        if (
-            request.url.path in {"/", "/admin"}
-            or request.url.path.startswith("/assets/")
-            or request.url.path.startswith("/api/admin/")
-        ):
+        if request.url.path in {"/", "/admin"} or request.url.path.startswith("/api/admin/"):
             response.headers["Cache-Control"] = "no-store"
+        elif request.url.path.startswith("/assets/") and response.status_code == 200:
+            if request.query_params.get("v"):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=3600"
         return response
 
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR)), name="assets")

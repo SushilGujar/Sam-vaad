@@ -2136,10 +2136,14 @@
   .trends-section {
     display: grid;
     gap: 0.65rem;
+    min-inline-size: 0;
   }
   .trends-section--social {
     padding-block-start: 0.75rem;
     border-block-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  }
+  .trends-section--social .heat-tile {
+    max-inline-size: min(11.5rem, 100%);
   }
   .trends-rail__head {
     display: flex;
@@ -2241,6 +2245,7 @@
   }
   .heat-tile__topic {
     line-height: 1.2;
+    min-inline-size: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

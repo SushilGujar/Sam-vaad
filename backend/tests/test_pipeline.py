@@ -109,6 +109,62 @@ class TestVerityFeedPipeline(unittest.TestCase):
         res_vid = evaluate_noise(short_vid, short_vid.text, Strictness.BALANCED)
         self.assertFalse(res_vid.is_noise)
 
+    def test_asset_cache_headers_and_persistent_llm_caches(self) -> None:
+        from fastapi.testclient import TestClient
+        from app.main import app
+        from app.services.fact_scorer import _FACT_LLM_CACHE, refine_fact_score_with_llm
+        from app.services.translator import _TRANSLATION_CACHE, translate_text
+
+        client = TestClient(app)
+        root_resp = client.get("/")
+        self.assertEqual(root_resp.status_code, 200)
+        self.assertEqual(root_resp.headers.get("cache-control"), "no-store")
+
+        ver_asset = client.get("/assets/styles.css?v=68")
+        self.assertEqual(ver_asset.status_code, 200)
+        self.assertIn("immutable", ver_asset.headers.get("cache-control", ""))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            prev_db = os.environ.get("SAMVAD_DB_PATH")
+            prev_xai = os.environ.get("XAI_API_KEY")
+            os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "cache_test.db")
+            _FACT_LLM_CACHE.clear()
+            _TRANSLATION_CACHE.clear()
+            try:
+                from app.services.store import save_cached_fact_refinement, save_cached_translation
+                from app.services.translator import _persistent_cache_key
+
+                # Translation persistent SQLite cache hits even after in-memory cache clear
+                sample_es = "Nuevo informe científico sobre energía solar publicado hoy."
+                save_cached_translation(_persistent_cache_key("es", sample_es, "en"), "New scientific report on solar energy published today.", "grok-3-mini")
+                tr_out, src_lang, changed, engine = asyncio.run(translate_text(sample_es, target_language="en", source_language="es"))
+                self.assertEqual(tr_out, "New scientific report on solar energy published today.")
+                self.assertEqual(engine, "grok-3-mini")
+                self.assertTrue(changed)
+
+                # Fact-scorer persistent SQLite cache prevents repeat LLM calls when key is configured
+                os.environ["XAI_API_KEY"] = "test-xai-cache-key"
+                import hashlib
+                ptag = f"grok:{os.getenv('GROK_MODEL', 'grok-3-mini')}:{hashlib.sha1(b'test-xai-cache-key').hexdigest()[:8]}"
+                fact_text = "CERN publishes 2026 luminosity measurements."
+                pkey = hashlib.sha256(f"{ptag}|{fact_text[:1500]}".encode("utf-8")).hexdigest()
+                save_cached_fact_refinement(pkey, 82, "Cached verdict.", ["Luminosity measured"], "grok-3-mini-ungrounded", False, [])
+                refined = asyncio.run(refine_fact_score_with_llm(fact_text, 75, []))
+                self.assertIsNotNone(refined)
+                self.assertEqual(refined[0], 82)
+                self.assertEqual(refined[3], "grok-3-mini-ungrounded")
+            finally:
+                _FACT_LLM_CACHE.clear()
+                _TRANSLATION_CACHE.clear()
+                if prev_xai is None:
+                    os.environ.pop("XAI_API_KEY", None)
+                else:
+                    os.environ["XAI_API_KEY"] = prev_xai
+                if prev_db is None:
+                    os.environ.pop("SAMVAD_DB_PATH", None)
+                else:
+                    os.environ["SAMVAD_DB_PATH"] = prev_db
+
     def test_fact_scorer_rewards_primary_citations_and_penalizes_rumors(self) -> None:
         cited = RawPost(
             id="c1",

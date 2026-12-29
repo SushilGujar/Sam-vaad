@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 
 from app.schemas import AIConfig
+from app.services.store import get_cached_translation, save_cached_translation
 
 logger = logging.getLogger(__name__)
 
@@ -178,12 +179,23 @@ _NON_LATIN_SCRIPT_PATTERNS: Dict[str, str] = {
 }
 
 
-def _cache_translation(cache_key: Tuple[str, str], translated: str, engine: str) -> None:
+def _persistent_cache_key(src: str, text: str, tgt: str) -> str:
+    return hashlib.sha256(f"{src}|{tgt}|{text}".encode("utf-8")).hexdigest()
+
+
+def _cache_translation(cache_key: Tuple[str, str], translated: str, engine: str, *, persist: bool = True) -> None:
     if len(_TRANSLATION_CACHE) >= _MAX_TRANSLATION_CACHE:
         # Drop oldest ~20% to keep cache bounded cleanly in insertion order
         for old_key in list(_TRANSLATION_CACHE.keys())[: _MAX_TRANSLATION_CACHE // 5]:
             _TRANSLATION_CACHE.pop(old_key, None)
     _TRANSLATION_CACHE[cache_key] = (translated, engine)
+    if persist:
+        src_and_text, tgt = cache_key
+        src, _, text = src_and_text.partition(":")
+        try:
+            save_cached_translation(_persistent_cache_key(src, text, tgt), translated, engine)
+        except Exception:
+            pass
 
 
 def _cooldown_key(provider: str, secret: str) -> str:
@@ -574,6 +586,16 @@ async def translate_text(
     if cache_key in _TRANSLATION_CACHE:
         cached_text, cached_engine = _TRANSLATION_CACHE[cache_key]
         return cached_text, src, cached_text != text, cached_engine
+
+    if ai_config is None:
+        try:
+            persisted = get_cached_translation(_persistent_cache_key(src, text, tgt))
+            if persisted is not None:
+                cached_text, cached_engine = persisted
+                _cache_translation(cache_key, cached_text, cached_engine, persist=False)
+                return cached_text, src, cached_text != text, cached_engine
+        except Exception:
+            pass
 
     # Skip inflight deduplication if per-request BYOK keys differ
     if ai_config is None:

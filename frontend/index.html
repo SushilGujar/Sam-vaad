@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=68">
-  <script type="module" src="/assets/app-native.js?v=76"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=69">
+  <script type="module" src="/assets/app-native.js?v=78"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -534,7 +534,9 @@
                 <select id="auto-refresh-select" class="compact-select" aria-label="Auto-refresh interval">
                   <option value="15">Every 15 seconds</option>
                   <option value="30">Every 30 seconds</option>
-                  <option value="60">Every 60 seconds</option>
+                  <option value="60" selected>Every 60 seconds (Recommended)</option>
+                  <option value="120">Every 2 minutes</option>
+                  <option value="300">Every 5 minutes (Low usage)</option>
                   <option value="0">Off (manual refresh)</option>
                 </select>
               </div>

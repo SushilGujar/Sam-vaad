@@ -136,6 +136,24 @@ def init_db() -> None:
                 last_flood_at TEXT NOT NULL DEFAULT '',
                 suppressed_total INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS translation_cache (
+                cache_key TEXT PRIMARY KEY,
+                translated_text TEXT NOT NULL,
+                engine TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS llm_fact_cache (
+                cache_key TEXT PRIMARY KEY,
+                score INTEGER NOT NULL,
+                summary TEXT NOT NULL,
+                claims_json TEXT NOT NULL,
+                engine TEXT NOT NULL,
+                grounded INTEGER NOT NULL DEFAULT 0,
+                sources_json TEXT NOT NULL DEFAULT '[]',
+                updated_at TEXT NOT NULL
+            );
             """
         )
 
@@ -1117,3 +1135,104 @@ def reset_stale_flood_lockouts_once() -> None:
             """,
             (migration_key, datetime.now(timezone.utc).isoformat()),
         )
+
+
+def get_cached_translation(cache_key: str) -> Optional[Tuple[str, str]]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT translated_text, engine FROM translation_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if not row:
+            return None
+        return str(row["translated_text"]), str(row["engine"])
+
+
+def save_cached_translation(cache_key: str, translated_text: str, engine: str) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO translation_cache (cache_key, translated_text, engine, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                translated_text = excluded.translated_text,
+                engine = excluded.engine,
+                updated_at = excluded.updated_at
+            """,
+            (cache_key, translated_text, engine, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def get_cached_fact_refinement(
+    cache_key: str,
+) -> Optional[Tuple[int, str, List[str], str, bool, List[Dict[str, str]]]]:
+    init_db()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT score, summary, claims_json, engine, grounded, sources_json FROM llm_fact_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            claims = json.loads(row["claims_json"] or "[]")
+        except Exception:
+            claims = []
+        try:
+            sources = json.loads(row["sources_json"] or "[]")
+        except Exception:
+            sources = []
+        return (
+            int(row["score"]),
+            str(row["summary"]),
+            [str(c) for c in claims],
+            str(row["engine"]),
+            bool(row["grounded"]),
+            [s for s in sources if isinstance(s, dict)],
+        )
+
+
+def save_cached_fact_refinement(
+    cache_key: str,
+    score: int,
+    summary: str,
+    claims: List[str],
+    engine: str,
+    grounded: bool,
+    sources: List[Dict[str, str]],
+) -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO llm_fact_cache (cache_key, score, summary, claims_json, engine, grounded, sources_json, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                score = excluded.score,
+                summary = excluded.summary,
+                claims_json = excluded.claims_json,
+                engine = excluded.engine,
+                grounded = excluded.grounded,
+                sources_json = excluded.sources_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                cache_key,
+                int(score),
+                summary,
+                json.dumps(claims),
+                engine,
+                1 if grounded else 0,
+                json.dumps(sources),
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+
+
+def clear_llm_caches() -> None:
+    init_db()
+    with _connect() as conn:
+        conn.execute("DELETE FROM translation_cache")
+        conn.execute("DELETE FROM llm_fact_cache")

@@ -8,7 +8,7 @@ import {
   resolveAndAddConnector,
   runConnectorInSandbox,
   saveCustomConnectors,
-} from './connector-sdk.js?v=4';
+} from './connector-sdk.js?v=5';
 
 const STORAGE_CONFIG = 'samvad_ai_config';
 const STORAGE_PREFS = 'samvad_profile_prefs';
@@ -122,7 +122,7 @@ const DEFAULT_PREFS = {
   includeDemo: true,
   includeLive: true,
   autoRefresh: true,
-  autoRefreshSeconds: 15,
+  autoRefreshSeconds: 60,
   rssFeeds: null,
   platforms: ['threads', 'instagram', 'facebook', 'x', 'bluesky', 'mastodon', 'reddit', 'rss', 'tiktok', 'manual'],
   profileImage: '',
@@ -162,7 +162,7 @@ function saveConfig(cfg) {
   }
 }
 
-const DEFAULT_AUTO_REFRESH_SECONDS = 15;
+const DEFAULT_AUTO_REFRESH_SECONDS = 60;
 
 function loadViewedSet(sessionId) {
   try {
@@ -1402,6 +1402,7 @@ function appendHeatmapSection(rail, titleText, items, sectionClass = 'trends-sec
     const tile = el('button', {
       type: 'button',
       className: `heat-tile heat-tile--l${heatLevel}${isActive ? ' is-active' : ''}`,
+      title: item.topic,
       'aria-pressed': isActive ? 'true' : 'false',
       'aria-label': t('trends.filterAria', { topic: item.topic }),
     });
@@ -3885,7 +3886,7 @@ function renderGlobalSiteToggles(sites) {
         minFactScore: Number(document.getElementById('min-fact-range')?.value ?? state.prefs.minFactScore ?? 0),
         platforms: [...document.querySelectorAll('#platform-toggles input:checked')].map((x) => x.value),
         rssFeeds: checkedSites.length < state.globalSitesCatalog.length ? checkedSites : null,
-        autoRefreshSeconds: Number(document.getElementById('auto-refresh-select')?.value ?? 15),
+        autoRefreshSeconds: Number(document.getElementById('auto-refresh-select')?.value ?? 60),
       };
       try {
         const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(preset))))
@@ -4343,7 +4344,7 @@ function setupSubtleFeedNav() {
   const autoRefreshBtn = document.getElementById('feed-autorefresh-btn');
   autoRefreshBtn?.addEventListener('click', () => {
     const currentlyActive = getAutoRefreshSeconds() > 0;
-    const nextSeconds = Number(state.prefs.autoRefreshSeconds || 15) > 0 ? Number(state.prefs.autoRefreshSeconds || 15) : 15;
+    const nextSeconds = Number(state.prefs.autoRefreshSeconds || 60) > 0 ? Number(state.prefs.autoRefreshSeconds || 60) : 60;
     savePrefs({
       ...state.prefs,
       autoRefresh: !currentlyActive,
@@ -4736,9 +4737,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const checkedSites = [...document.querySelectorAll('#global-site-toggles input:checked')].map((x) => x.value);
     const totalSites = state.globalSitesCatalog.length;
     const nextRssFeeds = totalSites > 0 && checkedSites.length < totalSites ? checkedSites : null;
-    const refreshVal = Number(document.getElementById('auto-refresh-select')?.value ?? 15);
+    const refreshVal = Number(document.getElementById('auto-refresh-select')?.value ?? 60);
     const nextAutoRefresh = refreshVal > 0;
-    const nextAutoSeconds = nextAutoRefresh ? refreshVal : Number(state.prefs.autoRefreshSeconds || 15);
+    const nextAutoSeconds = nextAutoRefresh ? refreshVal : Number(state.prefs.autoRefreshSeconds || 60);
     savePrefs({
       ...state.prefs,
       theme: chosenTheme,
