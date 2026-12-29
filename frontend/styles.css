@@ -588,16 +588,19 @@
 
   @media (min-width: 60rem) {
     .shell-layout {
-      grid-template-columns: minmax(0, 1fr) 18.5rem;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 18.5rem);
       grid-template-areas: "feed trends";
     }
     .feed-column {
       grid-area: feed;
+      min-inline-size: 0;
     }
     .trends-rail {
       grid-area: trends;
       position: sticky;
       inset-block-start: 4.5rem;
+      min-inline-size: 0;
+      max-inline-size: 100%;
     }
   }
 
@@ -2125,16 +2128,24 @@
   .trends-rail {
     container: trends / inline-size;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
     gap: 0.9rem;
     padding: 0.25rem 0.15rem;
     background: transparent;
     border: none;
+    overflow-x: clip;
   }
   .trends-rail[hidden] {
     display: none;
   }
   .trends-section {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    inline-size: 100%;
+    max-inline-size: 100%;
     gap: 0.65rem;
     min-inline-size: 0;
   }
@@ -2143,7 +2154,7 @@
     border-block-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
   }
   .trends-section--social .heat-tile {
-    max-inline-size: min(11.5rem, 100%);
+    max-inline-size: min(8.75rem, 100%);
   }
   .trends-rail__head {
     display: flex;
@@ -2151,6 +2162,7 @@
     justify-content: space-between;
     gap: 0.5rem;
     padding-inline: 0.25rem;
+    min-inline-size: 0;
   }
   .trends-rail__title {
     font-size: 0.72rem;
@@ -2167,6 +2179,9 @@
     align-items: center;
     align-content: flex-start;
     gap: 0.42rem 0.38rem;
+    inline-size: 100%;
+    max-inline-size: 100%;
+    min-inline-size: 0;
   }
   .heat-tile {
     position: relative;
