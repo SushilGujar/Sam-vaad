@@ -20,3 +20,7 @@
 - Keep external LLM calls (`XAI_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY`) cached or on-demand—never fire uncached LLM calls inside background auto-refresh loops (`Auto` polling).
 - Keep polling intervals and upstream feed caches conservative (prefer >=60s poll / >=180s RSS & SDK cache TTLs where freshness permits) and consider Railway App Sleeping when idle to minimize memory (`~72%` of stack cost) and egress (`~20%`).
 - Never log, print, or commit API keys, OAuth secrets, or tokens.
+
+## 5. Project Memory Map
+- For full architectural inventory, product preferences, Railway/DNS/OAuth runbook, historical lessons learned, and open backlog (synthesized from archived Samvad sessions), read `docs/MEMORY_MAP.md`.
+- Keep `docs/MEMORY_MAP.md` updated when making major architectural, deployment, or guardrail changes (never write secrets or tokens into it).
