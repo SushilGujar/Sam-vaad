@@ -392,7 +392,15 @@ class TestConnectors(unittest.TestCase):
             prev_db = os.environ.get("SAMVAD_DB_PATH")
             os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "auth_test.db")
             try:
+                from app.services.ratelimit import clear_rate_limits
+                clear_rate_limits()
                 client = TestClient(app)
+                reg = client.post(
+                    "/api/auth/register",
+                    json={"username": "authtester", "password": "strongpassword123"},
+                )
+                self.assertEqual(reg.status_code, 200)
+                test_uid = reg.json()["user"]["id"]
 
                 # 1. Direct token connect + disconnect persisted in SQLite
                 tok_resp = client.post(
@@ -432,8 +440,9 @@ class TestConnectors(unittest.TestCase):
                         expires_at=time.time() + 60,
                         account="@sugu.bsky.social",
                         token_kind="auto_refresh_session",
+                        user_id=test_uid,
                     )
-                    refreshed = asyncio.run(ensure_fresh_access_token("bluesky"))
+                    refreshed = asyncio.run(ensure_fresh_access_token("bluesky", user_id=test_uid))
                     self.assertEqual(refreshed, "jwt-refreshed")
                     client.post("/api/oauth/bluesky/disconnect")
 
@@ -793,7 +802,14 @@ class TestConnectors(unittest.TestCase):
             prev_db = os.environ.get("SAMVAD_DB_PATH")
             os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "hide_forever.db")
             try:
+                from app.services.ratelimit import clear_rate_limits
+                clear_rate_limits()
                 client = TestClient(app)
+                reg = client.post(
+                    "/api/auth/register",
+                    json={"username": "hidetester", "password": "strongpassword123"},
+                )
+                self.assertEqual(reg.status_code, 200)
                 # Initial process indexes demo cluster fingerprints
                 r0 = client.post("/api/feed/process", json={"include_demo": True, "include_live": False})
                 self.assertEqual(r0.status_code, 200)

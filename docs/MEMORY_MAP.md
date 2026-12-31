@@ -77,9 +77,11 @@ flowchart TB
 | `services/blender.py` | Builds explicit taste profile (bookmarks/endorsements/follows vs hidden) and runs per-platform percentile normalization + exponential freshness decay (~14–20h) + greedy multi-axis MMR + serendipity slot every 4th item. |
 | `services/reader.py` | SSRF-safe public URL validator (blocks private/loopback/link-local/reserved IPs pre- & post-DNS and across up to 5 redirects), `fetch_public_text_resource` (1.5 MB cap), BeautifulSoup article extractor (≤40 paragraphs), and concurrent paragraph translation. |
 | `services/digest.py` | **Signal Briefing**: ranks top 40 posts by `fact_score + duplicate_count*14 + signal_score*0.25`, groups into 5 beats (`World & Policy`, `Tech & Engineering`, `Science & Space`, `Ideas & Culture`, `Social & Community`, max 4/beat), translates if needed. |
-| `services/store.py` | SQLite persistence (`SAMVAD_DB_PATH`, default `backend/samvad.db`, prod `/data/samvad.db`) managing 15 tables (see Section 3). |
-| `services/oauth.py` | PKCE + SQLite-backed CSRF states (`oauth_states`, 10m TTL), dynamic Mastodon `/api/v1/apps`, X OAuth2 refresh, Bluesky `refreshSession`, Meta/Threads 60-day long-lived token exchange (`fb_exchange_token` / `th_refresh_token`). |
-| `services/admin.py` | `/admin` backend: 16-key allowlist (`CONFIG_FIELDS`), PBKDF2-SHA256 (`260k` iters), HMAC-SHA256 `HttpOnly` cookie (`samvad_admin_session`, 7d TTL), localhost-only bootstrap, secret masking, and live AI engine testers. |
+| `services/store.py` | SQLite persistence (`SAMVAD_DB_PATH`, default `backend/samvad.db`, prod `/data/samvad.db`) with `WAL` + `busy_timeout=5000` concurrency and 17 tables (multi-user `user_id` scoping across personal state + `users` and `api_tokens`). |
+| `services/auth.py` | Multi-user PBKDF2-SHA256 authentication, HMAC-SHA256 signed `HttpOnly` `samvad_session` cookie (14d TTL), `ALLOW_PUBLIC_SIGNUP` toggle, and personal `sv_...` Chrome Extension bearer sync tokens (SHA-256 hashed). |
+| `services/ratelimit.py` | Zero-dependency sliding-window rate limiter (`429 Retry-After`, respects `X-Forwarded-For`) protecting auth/admin login, LLM/translation/reader proxies, feed processing, and compose/ingest mutations. |
+| `services/oauth.py` | PKCE + SQLite-backed CSRF states (`oauth_states` storing `user_id`, 10m TTL), dynamic Mastodon `/api/v1/apps`, X OAuth2 refresh, Bluesky `refreshSession`, Meta/Threads 60-day long-lived token exchange (`fb_exchange_token` / `th_refresh_token`), all isolated per `user_id`. |
+| `services/admin.py` | `/admin` backend: 18-key allowlist (`CONFIG_FIELDS`, including `ALLOW_PUBLIC_SIGNUP` and `CORS_ORIGINS`), PBKDF2-SHA256 (`260k` iters), HMAC-SHA256 `HttpOnly` cookie (`samvad_admin_session`, 7d TTL), localhost-only bootstrap, `POST /api/admin/claim-owner-data`, secret masking, and live AI engine testers. |
 
 #### Frontend (`frontend/`)
 | File | Responsibility |
@@ -213,11 +215,10 @@ flowchart TB
 ## 8. Open Backlog & Pending Follow-Ups
 
 1. **Railway Cleanup:** Accept or discard staged patch `patch:1bca64bc-fce6-437f-817d-836179088750` (removing typo env var `X_CLINET_ID`) and remove leftover `NEXT_PUBLIC_API_URL` from Railway `production`.
-2. **Stale Browser `localStorage` Polling:** Browsers that previously stored `autoRefreshSeconds: 15` keep pinging every `15s` and prevent Railway App Sleeping until reset or migrated client-side to `>=60s`.
-3. **README Extension Path Update:** Update step 4 in `README.md` from `/Users/sugu/git/social-meta-app/extension` to `/Users/sugu/git/samvad/extension`.
-4. **iOS App Parity & TestFlight (`ios/`):** Point `APIClient.swift` default URL to `https://sam-vaad.online`, add signing team + app icon assets, and bring SwiftUI views up to parity (videos, dual heatmaps, reader, digest, bookmarks, OAuth).
-5. **Server-Side OAuth Completion (Optional):** Complete Meta App Review (`instagram_basic`, `pages_show_list`), configure `THREADS_APP_ID`/`SECRET`, or add Google OAuth (`youtube.readonly`) if moving beyond Chrome Extension sync + public channel feeds.
-6. **Future Scale / Features:** Migrate SQLite (`/data/samvad.db`, 1-replica limit) to PostgreSQL only if scaling past single-replica; optional C2PA/IPTC AI-media provenance badges and 60s briefing notifications.
+2. **Claim Legacy Owner Data on Prod (After Deploy):** After creating your owner account on `https://sam-vaad.online/`, optionally call `POST /api/admin/claim-owner-data` with your `user_id` to attach any pre-multiuser `'owner'` bookmarks/OAuth tokens to your member account.
+3. **iOS App Parity & TestFlight (`ios/`):** Point `APIClient.swift` default URL to `https://sam-vaad.online`, add member auth/sync token support, signing team + app icon assets, and bring SwiftUI views up to parity.
+4. **Server-Side OAuth Completion (Optional):** Complete Meta App Review (`instagram_basic`, `pages_show_list`), configure `THREADS_APP_ID`/`SECRET`, or add Google OAuth (`youtube.readonly`) if moving beyond Chrome Extension sync + public channel feeds.
+5. **Future Scale / Features:** Migrate SQLite (`/data/samvad.db`, 1-replica limit) to PostgreSQL only if scaling past single-replica; optional C2PA/IPTC AI-media provenance badges and 60s briefing notifications.
 
 ---
 

@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=75">
-  <script type="module" src="/assets/app-native.js?v=81"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=76">
+  <script type="module" src="/assets/app-native.js?v=82"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -60,6 +60,7 @@
             <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>
           </svg>
         </button>
+        <button type="button" id="open-auth-btn" class="header-signin-btn" aria-label="Sign in to Samvad">Sign in</button>
         <button type="button" id="open-profile-btn" class="profile-avatar" aria-label="Open profile settings" title="Settings" data-i18n-aria-label="header.profileAria">
           <span class="profile-avatar__fallback">S</span>
           <img id="profile-avatar-img" class="profile-avatar__image" alt="" hidden>
@@ -96,7 +97,7 @@
             <button type="button" id="feed-digest-btn" class="subtle-nav-btn digest-pill-btn" title="Open 30-second Signal Briefing (d)">✦ Briefing</button>
             <button type="button" id="feed-autorefresh-btn" class="subtle-nav-btn autorefresh-pill is-live" aria-pressed="true" title="Toggle automatic live refresh">
               <span class="autorefresh-dot" aria-hidden="true"></span>
-              <span id="feed-autorefresh-label">Auto · 15s</span>
+              <span id="feed-autorefresh-label">Auto · 60s</span>
             </button>
             <span id="feed-latency-pill" class="latency-pill" hidden></span>
             <button type="button" id="feed-clear-filter-btn" class="flat-icon-btn flat-icon-btn--sm" hidden aria-label="Clear active topic filter" title="Clear filter">
@@ -446,11 +447,16 @@
                     <svg viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 8z"/><circle cx="12" cy="14" r="3.2"/></svg>
                   </span>
                 </button>
-                <strong class="setting-row__name">Samvad</strong>
+                <div class="setting-row__identity">
+                  <strong id="settings-account-name" class="setting-row__name">Samvad</strong>
+                  <span id="settings-account-handle" class="setting-row__sub">Guest · Read-only mode</span>
+                </div>
               </div>
               <div class="setting-row__right">
                 <input id="profile-picture-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
                 <button type="button" id="remove-profile-picture-btn" class="xai-pill-btn xai-pill-btn--ghost" data-i18n="profile.photoReset" hidden>Reset</button>
+                <button type="button" id="settings-signin-btn" class="xai-pill-btn">Sign in</button>
+                <button type="button" id="settings-signout-btn" class="xai-pill-btn xai-pill-btn--ghost" hidden>Sign out</button>
               </div>
             </div>
 
@@ -680,6 +686,22 @@
                 </div>
               </div>
               <p id="oauth-status-msg" class="conversation-tip"></p>
+
+              <div id="sync-token-section" class="sync-token-box">
+                <div class="sync-token-box__head">
+                  <div>
+                    <strong>Chrome Extension Sync Token</strong>
+                    <p class="settings-block__desc">Generate a personal bearer token so the Samvad Chrome Extension syncs private timelines strictly to your account.</p>
+                  </div>
+                  <button type="button" id="create-sync-token-btn" class="xai-pill-btn">New token</button>
+                </div>
+                <div id="sync-token-reveal" class="sync-token-reveal" hidden>
+                  <code id="sync-token-value"></code>
+                  <button type="button" id="copy-sync-token-btn" class="xai-pill-btn xai-pill-btn--ghost">Copy</button>
+                </div>
+                <p id="sync-token-msg" class="conversation-tip"></p>
+                <ul id="sync-token-list" class="sync-token-list"></ul>
+              </div>
             </div>
           </section>
         </div>
@@ -745,6 +767,45 @@
         <button type="button" id="lightbox-next-btn" class="lightbox-nav-btn lightbox-nav-btn--next" aria-label="Next image" hidden>›</button>
       </div>
       <div id="lightbox-caption" class="lightbox-caption" hidden></div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Member Sign In / Create Account -->
+  <dialog id="auth-dialog" class="shortcuts-dialog auth-dialog" closedby="any" aria-labelledby="auth-title">
+    <div class="shortcuts-sheet">
+      <header class="shortcuts-header">
+        <h1 id="auth-title" class="shortcuts-title">Sign in to Samvad</h1>
+        <button type="button" id="auth-close-btn" class="flat-icon-btn flat-icon-btn--sm" commandfor="auth-dialog" command="close" aria-label="Close sign in dialog">✕</button>
+      </header>
+      <div class="auth-body">
+        <p id="auth-reason-msg" class="auth-reason" hidden></p>
+        <div class="auth-tabs" role="tablist" aria-label="Account mode">
+          <button type="button" role="tab" id="auth-tab-login" class="auth-tab is-active" aria-selected="true" data-auth-mode="login">Sign in</button>
+          <button type="button" role="tab" id="auth-tab-register" class="auth-tab" aria-selected="false" data-auth-mode="register">Create account</button>
+        </div>
+        <form id="auth-form" class="auth-form">
+          <div class="auth-field">
+            <label for="auth-identifier" id="auth-identifier-label">Username or email</label>
+            <input id="auth-identifier" name="identifier" type="text" required autocomplete="username" placeholder="you or you@example.com">
+          </div>
+          <div id="auth-register-fields" class="auth-register-fields" hidden>
+            <div class="auth-field">
+              <label for="auth-display-name">Display name (optional)</label>
+              <input id="auth-display-name" name="display_name" type="text" maxlength="60" autocomplete="name" placeholder="How your name appears on posts">
+            </div>
+            <div class="auth-field">
+              <label for="auth-email">Email (optional)</label>
+              <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@example.com">
+            </div>
+          </div>
+          <div class="auth-field">
+            <label for="auth-password">Password</label>
+            <input id="auth-password" name="password" type="password" required minlength="8" autocomplete="current-password" placeholder="At least 8 characters">
+          </div>
+          <p id="auth-feedback" class="auth-feedback" role="alert" aria-live="polite"></p>
+          <button type="submit" id="auth-submit-btn" class="btn btn-primary auth-submit-btn">Sign in</button>
+        </form>
+      </div>
     </div>
   </dialog>
 

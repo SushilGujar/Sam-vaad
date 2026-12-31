@@ -11,6 +11,7 @@ from urllib.parse import quote, urlencode
 import httpx
 
 from app.services.store import (
+    DEFAULT_USER_ID,
     delete_oauth_token,
     get_oauth_app_config,
     get_oauth_token_row,
@@ -94,9 +95,11 @@ def _is_row_active(row: Dict[str, Any], now: float) -> bool:
     return exp > now
 
 
-def account_status() -> Dict[str, Dict[str, object]]:
+def account_status(*, user_id: Optional[str] = DEFAULT_USER_ID) -> Dict[str, Dict[str, object]]:
+    if user_id is None:
+        return {}
     now = time.time()
-    rows = list_oauth_tokens()
+    rows = list_oauth_tokens(user_id=user_id)
     result: Dict[str, Dict[str, object]] = {}
     for platform, data in rows.items():
         exp = float(data.get("expires_at", 0) or 0.0)
@@ -113,8 +116,10 @@ def account_status() -> Dict[str, Dict[str, object]]:
     return result
 
 
-def get_token_record(platform: str) -> Optional[Dict[str, object]]:
-    row = get_oauth_token_row(platform)
+def get_token_record(platform: str, *, user_id: Optional[str] = DEFAULT_USER_ID) -> Optional[Dict[str, object]]:
+    if user_id is None:
+        return None
+    row = get_oauth_token_row(platform, user_id=user_id)
     if not row:
         return None
     if not _is_row_active(row, time.time()):
@@ -122,19 +127,21 @@ def get_token_record(platform: str) -> Optional[Dict[str, object]]:
     return row
 
 
-def get_access_token(platform: str) -> Optional[str]:
-    rec = get_token_record(platform)
+def get_access_token(platform: str, *, user_id: Optional[str] = DEFAULT_USER_ID) -> Optional[str]:
+    rec = get_token_record(platform, user_id=user_id)
     if not rec:
         return None
     return str(rec.get("access_token") or "") or None
 
 
-async def ensure_fresh_access_token(platform: str) -> Optional[str]:
+async def ensure_fresh_access_token(platform: str, *, user_id: Optional[str] = DEFAULT_USER_ID) -> Optional[str]:
     """
     Return a valid access token for `platform`, transparently refreshing X, Bluesky,
     or Threads long-lived tokens before expiration.
     """
-    row = get_oauth_token_row(platform)
+    if user_id is None:
+        return None
+    row = get_oauth_token_row(platform, user_id=user_id)
     if not row or not row.get("access_token"):
         return None
 
@@ -176,6 +183,7 @@ async def ensure_fresh_access_token(platform: str) -> Optional[str]:
                         expires_at=new_exp,
                         account=str(row.get("account") or ""),
                         token_kind="auto_refresh_offline",
+                        user_id=user_id,
                     )
                     return new_tok
             except Exception:
@@ -200,6 +208,7 @@ async def ensure_fresh_access_token(platform: str) -> Optional[str]:
                     expires_at=now + 7200,
                     account=str(row.get("account") or ""),
                     token_kind="auto_refresh_session",
+                    user_id=user_id,
                 )
                 return new_tok
         except Exception:
@@ -226,6 +235,7 @@ async def ensure_fresh_access_token(platform: str) -> Optional[str]:
                     expires_at=new_exp,
                     account=str(row.get("account") or ""),
                     token_kind="long_lived_60d",
+                    user_id=user_id,
                 )
                 return new_tok
         except Exception:
@@ -241,6 +251,7 @@ def save_direct_token(
     account: str = "connected",
     instance: str = "",
     expires_in: int = 0,
+    user_id: str = DEFAULT_USER_ID,
 ) -> Dict[str, object]:
     tok = access_token.strip()
     if not tok:
@@ -255,11 +266,17 @@ def save_direct_token(
             account=account.strip() or "connected",
             instance=instance.strip(),
             token_kind="long_lived" if expires_at == 0 else "timed_token",
+            user_id=user_id,
         )
     return {"connected": True, "provider": provider, "account": account.strip() or "connected", "long_lived": True}
 
 
-async def connect_bluesky_session(identifier: str, app_password: str) -> Dict[str, object]:
+async def connect_bluesky_session(
+    identifier: str,
+    app_password: str,
+    *,
+    user_id: str = DEFAULT_USER_ID,
+) -> Dict[str, object]:
     """Fast native ATProto session login returning accessJwt + long-lived refreshJwt."""
     ident = identifier.strip().lstrip("@")
     pwd = app_password.strip()
@@ -281,6 +298,7 @@ async def connect_bluesky_session(identifier: str, app_password: str) -> Dict[st
         expires_at=time.time() + 7200,
         account=f"@{handle}",
         token_kind="auto_refresh_session",
+        user_id=user_id,
     )
     return {
         "connected": True,
@@ -294,6 +312,8 @@ async def connect_bluesky_session(identifier: str, app_password: str) -> Dict[st
 async def create_mastodon_authorization(
     instance: str = "mastodon.social",
     base_url: Optional[str] = None,
+    *,
+    user_id: str = DEFAULT_USER_ID,
 ) -> tuple[str, str]:
     """
     Zero-config Mastodon OAuth: dynamically registers Samvad on any Mastodon instance
@@ -321,6 +341,7 @@ async def create_mastodon_authorization(
         state,
         {
             "provider": "mastodon",
+            "user_id": user_id,
             "instance": host,
             "client_id": app_data["client_id"],
             "client_secret": app_data["client_secret"],
@@ -338,14 +359,16 @@ async def create_mastodon_authorization(
     return f"https://{host}/oauth/authorize?{params}", state
 
 
-def disconnect(platform: str) -> None:
-    delete_oauth_token(platform)
+def disconnect(platform: str, *, user_id: str = DEFAULT_USER_ID) -> None:
+    delete_oauth_token(platform, user_id=user_id)
 
 
 def create_authorization(
     provider: str,
     base_url: Optional[str] = None,
     redirect_uri_override: Optional[str] = None,
+    *,
+    user_id: str = DEFAULT_USER_ID,
 ) -> tuple[str, str]:
     _cleanup()
     state = secrets.token_urlsafe(32)
@@ -362,6 +385,7 @@ def create_authorization(
             state,
             {
                 "provider": "x",
+                "user_id": user_id,
                 "verifier": verifier,
                 "redirect_uri": redirect_uri,
                 "expires": str(time.time() + 600),
@@ -394,6 +418,7 @@ def create_authorization(
             state,
             {
                 "provider": "threads",
+                "user_id": user_id,
                 "redirect_uri": redirect_uri,
                 "expires": str(time.time() + 600),
             },
@@ -417,6 +442,7 @@ def create_authorization(
             state,
             {
                 "provider": "meta",
+                "user_id": user_id,
                 "redirect_uri": redirect_uri,
                 "expires": str(time.time() + 600),
             },
@@ -445,6 +471,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
     if not pending or pending.get("provider") != provider:
         raise ValueError("Invalid or expired OAuth state (try starting sign-in again)")
 
+    uid = str(pending.get("user_id") or DEFAULT_USER_ID)
     base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
 
     if provider == "x":
@@ -486,6 +513,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
             expires_at=time.time() + expires_in,
             account=account,
             token_kind="auto_refresh_offline" if refresh_token else "timed_token",
+            user_id=uid,
         )
         return account
 
@@ -539,6 +567,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
             expires_at=time.time() + expires_in,
             account=account,
             token_kind=token_kind,
+            user_id=uid,
         )
         return account
 
@@ -572,6 +601,7 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
             account=handle,
             instance=host,
             token_kind="non_expiring",
+            user_id=uid,
         )
         return handle
 
@@ -627,13 +657,15 @@ async def exchange_authorization(provider: str, code: str, state: str) -> str:
             expires_at=exp_ts,
             account=account,
             token_kind=token_kind,
+            user_id=uid,
         )
-    if not get_oauth_token_row("threads"):
+    if not get_oauth_token_row("threads", user_id=uid):
         upsert_oauth_token(
             "threads",
             access_token=access_token,
             expires_at=exp_ts,
             account=account,
             token_kind=token_kind,
+            user_id=uid,
         )
     return account

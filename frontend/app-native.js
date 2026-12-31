@@ -130,7 +130,18 @@ const DEFAULT_PREFS = {
 
 function loadPrefs() {
   try {
-    return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(STORAGE_PREFS) || '{}') };
+    const merged = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(STORAGE_PREFS) || '{}') };
+    // Migrate legacy aggressive 15s/30s polling defaults to >=60s so Railway App Sleeping works
+    const secs = Number(merged.autoRefreshSeconds);
+    if (Number.isFinite(secs) && secs > 0 && secs < 60) {
+      merged.autoRefreshSeconds = 60;
+      try {
+        localStorage.setItem(STORAGE_PREFS, JSON.stringify(merged));
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_PREFS };
   }
@@ -202,7 +213,243 @@ const state = {
   lastFetchAt: 0,
   feedReqSeq: 0,
   activeFeedCtrl: null,
+  user: null,
+  signupEnabled: true,
 };
+
+function openAuthDialog(reason = '', mode = 'login') {
+  const dlg = document.getElementById('auth-dialog');
+  if (!dlg) return;
+  const reasonEl = document.getElementById('auth-reason-msg');
+  if (reasonEl) {
+    reasonEl.textContent = reason || '';
+    reasonEl.hidden = !reason;
+  }
+  dlg._setAuthMode?.(mode);
+  if (!dlg.open) dlg.showModal();
+  document.getElementById('auth-identifier')?.focus();
+}
+
+function requireSignedIn(reason) {
+  if (state.user) return true;
+  openAuthDialog(reason || 'Sign in to save personal preferences, posts, and connected accounts.');
+  return false;
+}
+
+function updateAuthUI() {
+  const user = state.user;
+  const headerSignIn = document.getElementById('open-auth-btn');
+  const avatarFallback = document.querySelector('#open-profile-btn .profile-avatar__fallback');
+  const previewFallback = document.getElementById('profile-preview-fallback');
+  const accName = document.getElementById('settings-account-name');
+  const accHandle = document.getElementById('settings-account-handle');
+  const settingsSignIn = document.getElementById('settings-signin-btn');
+  const settingsSignOut = document.getElementById('settings-signout-btn');
+  const regTab = document.getElementById('auth-tab-register');
+
+  if (regTab) regTab.hidden = !state.signupEnabled;
+
+  if (user) {
+    if (headerSignIn) headerSignIn.hidden = true;
+    const initial = String(user.display_name || user.username || 'S').trim().charAt(0).toUpperCase() || 'S';
+    if (avatarFallback) avatarFallback.textContent = initial;
+    if (previewFallback) previewFallback.textContent = initial;
+    if (accName) accName.textContent = user.display_name || user.username;
+    if (accHandle) accHandle.textContent = `@${user.username}${user.email ? ` · ${user.email}` : ''}`;
+    if (settingsSignIn) settingsSignIn.hidden = true;
+    if (settingsSignOut) settingsSignOut.hidden = false;
+  } else {
+    if (headerSignIn) headerSignIn.hidden = false;
+    if (avatarFallback) avatarFallback.textContent = 'S';
+    if (previewFallback) previewFallback.textContent = 'S';
+    if (accName) accName.textContent = 'Samvad';
+    if (accHandle) accHandle.textContent = 'Guest · Read-only mode';
+    if (settingsSignIn) settingsSignIn.hidden = false;
+    if (settingsSignOut) settingsSignOut.hidden = true;
+  }
+}
+
+async function refreshSyncTokens() {
+  const listEl = document.getElementById('sync-token-list');
+  const msgEl = document.getElementById('sync-token-msg');
+  const createBtn = document.getElementById('create-sync-token-btn');
+  if (!listEl) return;
+  if (!state.user) {
+    listEl.replaceChildren();
+    if (msgEl) msgEl.textContent = 'Sign in to generate a personal Chrome Extension sync token.';
+    if (createBtn) createBtn.disabled = false;
+    return;
+  }
+  try {
+    const resp = await fetch('/api/auth/tokens');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const tokens = data.tokens || [];
+    if (msgEl) msgEl.textContent = tokens.length ? '' : 'No active sync tokens yet.';
+    listEl.replaceChildren(
+      ...tokens.map((tok) => {
+        const revBtn = el('button', {
+          type: 'button',
+          className: 'xai-pill-btn xai-pill-btn--ghost',
+          textContent: 'Revoke',
+        });
+        revBtn.addEventListener('click', async () => {
+          revBtn.disabled = true;
+          await fetch(`/api/auth/tokens/${encodeURIComponent(tok.id)}`, { method: 'DELETE' });
+          await refreshSyncTokens();
+        });
+        const meta = el('div', { className: 'sync-token-item__meta' }, [
+          el('strong', { textContent: tok.label || 'Chrome Extension' }),
+          el('span', { textContent: `${tok.token_prefix}${tok.last_used_at ? ' · active' : ' · unused'}` }),
+        ]);
+        return el('li', { className: 'sync-token-item' }, [meta, revBtn]);
+      })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function refreshAuthSession() {
+  try {
+    const resp = await fetch('/api/auth/me');
+    if (resp.ok) {
+      const data = await resp.json();
+      state.user = data.authenticated ? data.user : null;
+      state.signupEnabled = data.signup_enabled !== false;
+    }
+  } catch {
+    state.user = null;
+  }
+  updateAuthUI();
+  await refreshSyncTokens();
+}
+
+function setupAuthUI() {
+  const dlg = document.getElementById('auth-dialog');
+  const form = document.getElementById('auth-form');
+  const feedback = document.getElementById('auth-feedback');
+  const titleEl = document.getElementById('auth-title');
+  const submitBtn = document.getElementById('auth-submit-btn');
+  const identLabel = document.getElementById('auth-identifier-label');
+  const identInput = document.getElementById('auth-identifier');
+  const passInput = document.getElementById('auth-password');
+  const regFields = document.getElementById('auth-register-fields');
+  const tabLogin = document.getElementById('auth-tab-login');
+  const tabRegister = document.getElementById('auth-tab-register');
+  let mode = 'login';
+
+  const setMode = (next) => {
+    mode = next === 'register' && state.signupEnabled ? 'register' : 'login';
+    const isReg = mode === 'register';
+    tabLogin?.classList.toggle('is-active', !isReg);
+    tabLogin?.setAttribute('aria-selected', String(!isReg));
+    tabRegister?.classList.toggle('is-active', isReg);
+    tabRegister?.setAttribute('aria-selected', String(isReg));
+    if (regFields) regFields.hidden = !isReg;
+    if (titleEl) titleEl.textContent = isReg ? 'Create your Samvad account' : 'Sign in to Samvad';
+    if (submitBtn) submitBtn.textContent = isReg ? 'Create account' : 'Sign in';
+    if (identLabel) identLabel.textContent = isReg ? 'Username' : 'Username or email';
+    if (identInput) identInput.placeholder = isReg ? 'letters, numbers, . _ -' : 'you or you@example.com';
+    if (passInput) passInput.autocomplete = isReg ? 'new-password' : 'current-password';
+    if (feedback) feedback.textContent = '';
+  };
+
+  if (dlg) dlg._setAuthMode = setMode;
+  tabLogin?.addEventListener('click', () => setMode('login'));
+  tabRegister?.addEventListener('click', () => setMode('register'));
+
+  document.getElementById('open-auth-btn')?.addEventListener('click', () => openAuthDialog('', 'login'));
+  document.getElementById('settings-signin-btn')?.addEventListener('click', () => {
+    document.getElementById('profile-dialog')?.close();
+    openAuthDialog('', 'login');
+  });
+  document.getElementById('settings-signout-btn')?.addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    state.user = null;
+    state.hiddenIds.clear();
+    updateAuthUI();
+    await refreshSyncTokens();
+    document.getElementById('profile-dialog')?.close();
+    loadFeed();
+  });
+
+  document.getElementById('create-sync-token-btn')?.addEventListener('click', async () => {
+    if (!requireSignedIn('Sign in to generate a personal Chrome Extension sync token.')) return;
+    const reveal = document.getElementById('sync-token-reveal');
+    const valEl = document.getElementById('sync-token-value');
+    const msgEl = document.getElementById('sync-token-msg');
+    const resp = await fetch('/api/auth/tokens', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: 'Chrome Extension' }),
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      if (msgEl) msgEl.textContent = data.detail || 'Could not create token.';
+      return;
+    }
+    if (valEl) valEl.textContent = data.token;
+    if (reveal) reveal.hidden = false;
+    if (msgEl) msgEl.textContent = 'Copy this token now—it will not be shown again.';
+    await refreshSyncTokens();
+  });
+
+  document.getElementById('copy-sync-token-btn')?.addEventListener('click', async () => {
+    const val = document.getElementById('sync-token-value')?.textContent || '';
+    const btn = document.getElementById('copy-sync-token-btn');
+    if (!val) return;
+    try {
+      await navigator.clipboard.writeText(val);
+      if (btn) {
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+      }
+    } catch {
+      // Clipboard fallback ignored
+    }
+  });
+
+  form?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (feedback) feedback.textContent = '';
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login';
+      const payload = mode === 'register'
+        ? {
+            username: (identInput?.value || '').trim(),
+            email: (document.getElementById('auth-email')?.value || '').trim(),
+            display_name: (document.getElementById('auth-display-name')?.value || '').trim(),
+            password: passInput?.value || '',
+          }
+        : {
+            identifier: (identInput?.value || '').trim(),
+            password: passInput?.value || '',
+          };
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        if (feedback) feedback.textContent = data.detail || `Error HTTP ${resp.status}`;
+        return;
+      }
+      state.user = data.user;
+      form.reset();
+      updateAuthUI();
+      await refreshSyncTokens();
+      dlg?.close();
+      loadFeed();
+    } catch (err) {
+      if (feedback) feedback.textContent = err?.message || 'Authentication failed.';
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+}
 
 let viewObserver = null;
 const viewTimers = new Map();
@@ -239,6 +486,7 @@ function attachViewTracking(card, postId) {
               if (isPlayingMedia) return;
               state.viewedThisSession.add(id);
               saveViewedSet(state.sessionId, state.viewedThisSession);
+              if (!state.user) return;
               try {
                 await fetch(`/api/posts/${encodeURIComponent(id)}/view`, {
                   method: 'POST',
@@ -1188,6 +1436,7 @@ function getVisibleSortedPosts(posts, applyLens = true) {
 
 function hidePostForever(postId) {
   if (!postId) return;
+  if (!requireSignedIn('Sign in to hide posts across sessions.')) return;
   state.hiddenIds.add(postId);
   if (viewTimers.has(postId)) {
     clearTimeout(viewTimers.get(postId));
@@ -1739,6 +1988,7 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       'aria-pressed': String(Boolean(post.followed_author)),
     }, [svgIcon(post.followed_author ? 'user-check' : 'user-plus')]);
     followBtn.addEventListener('click', async () => {
+      if (!requireSignedIn('Sign in to follow authors.')) return;
       const r = await fetch('/api/authors/follow', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1949,6 +2199,7 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       title: t('card.actionEndorse'),
     }, [svgIcon('endorse'), endorseCount]);
     endorseBtn.addEventListener('click', async () => {
+      if (!requireSignedIn('Sign in to endorse posts.')) return;
       const r = await fetch(`/api/posts/${encodeURIComponent(post.id)}/endorse`, { method: 'POST' });
       if (r.ok) {
         const res = await r.json();
@@ -1967,6 +2218,7 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
       'aria-pressed': String(Boolean(post.bookmarked)),
     }, [svgIcon('bookmark')]);
     bookmarkBtn.addEventListener('click', async () => {
+      if (!requireSignedIn('Sign in to save bookmarks.')) return;
       const r = await fetch(`/api/posts/${encodeURIComponent(post.id)}/bookmark`, { method: 'POST' });
       if (r.ok) {
         const res = await r.json();
@@ -1986,6 +2238,7 @@ function buildPostCard(post, trackViews = false, { isLead = false } = {}) {
     noteForm.append(noteInput, noteSource, el('div', { className: 'dialog-actions' }, [noteSubmit]));
     noteForm.addEventListener('submit', async (ev) => {
       ev.preventDefault();
+      if (!requireSignedIn('Sign in to add a Community Note.')) return;
       if (noteInput.value.trim().length < 8) return;
       const r = await fetch(`/api/posts/${encodeURIComponent(post.id)}/notes`, {
         method: 'POST',
@@ -3206,6 +3459,11 @@ function setupCompose() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      if (resp.status === 401) {
+        dialog.close();
+        openAuthDialog('Sign in to publish original posts to Samvad.');
+        return;
+      }
       const body = await resp.json();
       if (!resp.ok) {
         feedback.textContent = body.detail || `Error HTTP ${resp.status}`;
@@ -3431,6 +3689,7 @@ function setupOAuthButtons() {
 
   for (const btn of document.querySelectorAll('[data-oauth-connect]')) {
     btn.addEventListener('click', async () => {
+      if (!requireSignedIn('Sign in to connect your social accounts.')) return;
       const provider = btn.getAttribute('data-oauth-connect');
       if (btn.classList.contains('is-connected')) {
         await fetch(`/api/oauth/${provider}/disconnect`, { method: 'POST' });
@@ -4608,6 +4867,7 @@ function getActivePostCardForShortcut() {
 function setupKeyboardShortcuts() {
   const shortcutsDlg = document.getElementById('shortcuts-dialog');
   const aboutDlg = document.getElementById('about-dialog');
+  const authDlg = document.getElementById('auth-dialog');
   const profileDlg = document.getElementById('profile-dialog');
 
   // Progressive enhancement fallbacks for Invoker Commands and closedby="any"
@@ -4617,11 +4877,12 @@ function setupKeyboardShortcuts() {
         if (aboutDlg && !aboutDlg.open) aboutDlg.showModal();
       });
       document.getElementById('about-close-btn')?.addEventListener('click', () => aboutDlg?.close());
+      document.getElementById('auth-close-btn')?.addEventListener('click', () => authDlg?.close());
       document.getElementById('shortcuts-close-btn')?.addEventListener('click', () => shortcutsDlg?.close());
     });
   }
   if (!('closedBy' in HTMLDialogElement.prototype)) {
-    for (const dlg of [shortcutsDlg, aboutDlg].filter(Boolean)) {
+    for (const dlg of [shortcutsDlg, aboutDlg, authDlg].filter(Boolean)) {
       const isOutside = (e) => {
         const r = dlg.getBoundingClientRect();
         return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
@@ -4721,6 +4982,8 @@ function setupKeyboardShortcuts() {
 document.addEventListener('DOMContentLoaded', async () => {
   applySharedPresetFromUrl();
   await initLocale(state.prefs.targetLanguage);
+  setupAuthUI();
+  await refreshAuthSession();
   setupHeaderLanguage();
   setupTabs();
   setupCompose();

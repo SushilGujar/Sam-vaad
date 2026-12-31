@@ -37,6 +37,7 @@ function renderStats(stats) {
 
 async function persistSettingsFromForm() {
   const apiBaseUrl = (document.getElementById('sp-api').value.trim() || PROD_API).replace(/\/+$/, '');
+  const syncToken = (document.getElementById('sp-token')?.value || '').trim();
   const targetLanguage = document.getElementById('sp-lang').value;
   const strictness = document.getElementById('sp-strictness').value;
   const autoSync = document.getElementById('sp-autosync').checked;
@@ -45,9 +46,9 @@ async function persistSettingsFromForm() {
   updatePresetHighlight(apiBaseUrl);
   await chrome.runtime.sendMessage({
     type: 'UPDATE_SETTINGS',
-    payload: { apiBaseUrl, targetLanguage, strictness, autoSync, showInlineBadges },
+    payload: { apiBaseUrl, syncToken, targetLanguage, strictness, autoSync, showInlineBadges },
   });
-  return { apiBaseUrl, targetLanguage, strictness, autoSync, showInlineBadges };
+  return { apiBaseUrl, syncToken, targetLanguage, strictness, autoSync, showInlineBadges };
 }
 
 async function extractFromActiveTab() {
@@ -67,6 +68,8 @@ async function initSidePanel() {
   const settingsResp = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
   const settings = settingsResp?.settings || {};
   apiInput.value = settings.apiBaseUrl || PROD_API;
+  const tokenInput = document.getElementById('sp-token');
+  if (tokenInput) tokenInput.value = settings.syncToken || '';
   updatePresetHighlight(apiInput.value);
   if (settings.targetLanguage) document.getElementById('sp-lang').value = settings.targetLanguage;
   if (settings.strictness) document.getElementById('sp-strictness').value = settings.strictness;
@@ -84,7 +87,7 @@ async function initSidePanel() {
     });
   }
 
-  for (const id of ['sp-api', 'sp-lang', 'sp-strictness', 'sp-autosync', 'sp-inline-badges']) {
+  for (const id of ['sp-api', 'sp-token', 'sp-lang', 'sp-strictness', 'sp-autosync', 'sp-inline-badges']) {
     document.getElementById(id)?.addEventListener('change', async () => {
       await persistSettingsFromForm();
     });

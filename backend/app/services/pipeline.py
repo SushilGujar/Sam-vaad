@@ -24,6 +24,7 @@ from app.schemas import (
 from app.services.blender import blend_feed_posts, build_taste_profile
 from app.services.oauth import account_status
 from app.services.store import (
+    DEFAULT_USER_ID,
     list_bookmarks,
     list_community_notes,
     list_endorsements,
@@ -347,7 +348,11 @@ def _extract_trending_topics(
     )
 
 
-async def process_feed(req: FeedRequest) -> FeedResponse:
+async def process_feed(
+    req: FeedRequest,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
+) -> FeedResponse:
     """
     Full VerityFeed pipeline:
     1. Ingest posts from requested platforms (Meta Threads Graph API, live public feeds, demo stream, pasted items)
@@ -366,8 +371,8 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
             if p.platform in allowed_platforms:
                 ingested.append(p)
 
-    # Always merge user-published Samvad posts and extension-synced posts matching allowed platforms
-    for persisted_post in list_user_posts():
+    # Merge public user-published Samvad posts and (when signed in) this user's private extension-synced posts
+    for persisted_post in list_user_posts(viewer_user_id=user_id, include_private=bool(user_id)):
         if not allowed_platforms or persisted_post.platform in allowed_platforms:
             ingested.append(persisted_post)
 
@@ -378,28 +383,28 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
         ingested.extend(parse_raw_paste_text(req.raw_paste_text))
 
     connector_status: Dict[str, Dict[str, object]] = {}
-    connected_accounts = account_status()
+    connected_accounts = account_status(user_id=user_id) if user_id else {}
     def _is_conn(name: str) -> bool:
         return bool(connected_accounts.get(name, {}).get("connected"))
 
     if req.include_live or any(_is_conn(p) for p in ("bluesky", "mastodon", "x", "threads", "facebook", "instagram")):
         named_tasks = []
         if Platform.BLUESKY in allowed_platforms and (req.include_live or _is_conn("bluesky")):
-            named_tasks.append(("bluesky", fetch_bluesky_posts_with_status(req.query)))
+            named_tasks.append(("bluesky", fetch_bluesky_posts_with_status(req.query, user_id=user_id)))
         if Platform.MASTODON in allowed_platforms and (req.include_live or _is_conn("mastodon")):
-            named_tasks.append(("mastodon", fetch_mastodon_posts_with_status(req.query)))
+            named_tasks.append(("mastodon", fetch_mastodon_posts_with_status(req.query, user_id=user_id)))
         if Platform.REDDIT in allowed_platforms and req.include_live:
             named_tasks.append(("reddit", fetch_reddit_posts_with_status(req.query)))
         if Platform.RSS in allowed_platforms and req.include_live:
             named_tasks.append(("rss", fetch_rss_posts_with_status(feed_urls=req.rss_feeds)))
         if Platform.THREADS in allowed_platforms and (req.include_live or _is_conn("threads")):
-            named_tasks.append(("threads", fetch_threads_posts_with_status(req.ai_config)))
+            named_tasks.append(("threads", fetch_threads_posts_with_status(req.ai_config, user_id=user_id)))
         if Platform.FACEBOOK in allowed_platforms and (req.include_live or _is_conn("facebook")):
-            named_tasks.append(("facebook", fetch_facebook_posts_with_status(req.ai_config)))
+            named_tasks.append(("facebook", fetch_facebook_posts_with_status(req.ai_config, user_id=user_id)))
         if Platform.INSTAGRAM in allowed_platforms and (req.include_live or _is_conn("instagram")):
-            named_tasks.append(("instagram", fetch_instagram_posts_with_status(req.ai_config)))
+            named_tasks.append(("instagram", fetch_instagram_posts_with_status(req.ai_config, user_id=user_id)))
         if Platform.X in allowed_platforms and (req.include_live or _is_conn("x")):
-            named_tasks.append(("x", fetch_x_posts_with_status(req.query)))
+            named_tasks.append(("x", fetch_x_posts_with_status(req.query, user_id=user_id)))
         if named_tasks:
             live_batches = await asyncio.gather(*(coro for _, coro in named_tasks), return_exceptions=True)
             for (name, _), outcome in zip(named_tasks, live_batches):
@@ -485,9 +490,14 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
     upsert_post_fingerprints(fp_pairs)
 
     live_posts_count = sum(int(info.get("count") or 0) for info in connector_status.values())
-    hidden_ids, hidden_fps = list_hidden_keys()
-    views_map = list_post_views()
-    fp_views_map = list_fingerprint_views()
+    if user_id:
+        hidden_ids, hidden_fps = list_hidden_keys(user_id=user_id)
+        views_map = list_post_views(user_id=user_id)
+        fp_views_map = list_fingerprint_views(user_id=user_id)
+    else:
+        hidden_ids, hidden_fps = set(), set()
+        views_map = {}
+        fp_views_map = {}
     now_utc = datetime.now(timezone.utc)
     awake_clusters = []
     sleeping_posts: List[SleepingItem] = []
@@ -535,8 +545,8 @@ async def process_feed(req: FeedRequest) -> FeedResponse:
     # Step 4 & 5: Fact Scoring + Native Translation concurrently for retained awake original posts
     translation_engines = set()
     fact_engines = set()
-    bookmarked_ids = set(list_bookmarks())
-    followed_handles = set(list_followed())
+    bookmarked_ids = set(list_bookmarks(user_id=user_id)) if user_id else set()
+    followed_handles = set(list_followed(user_id=user_id)) if user_id else set()
     endorsements_map = list_endorsements()
     notes_map = list_community_notes()
 

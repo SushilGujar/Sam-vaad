@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 
 from app.schemas import AIConfig, Platform, PostComment, RawPost
 from app.services.oauth import ensure_fresh_access_token, get_access_token, get_token_record
+from app.services.store import DEFAULT_USER_ID
 
 URL_RE = re.compile(r"https?://[^\s<>\"')]+", re.I)
 
@@ -665,9 +666,14 @@ def _infer_rss_meta(feed_url: str) -> Tuple[str, Optional[str]]:
     return "RSS Wire", None
 
 
-async def fetch_bluesky_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
+async def fetch_bluesky_posts_with_status(
+    query: str,
+    limit: int = 15,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
     q = query.strip()
-    token = await ensure_fresh_access_token("bluesky")
+    token = await ensure_fresh_access_token("bluesky", user_id=user_id) if user_id is not None else None
     headers = {"Accept": "application/json", "User-Agent": "Samvad/1.0"}
     try:
         async with httpx.AsyncClient(timeout=6.0, headers=headers) as client:
@@ -919,9 +925,14 @@ def _masto_comment(source_item: Dict[str, Any]) -> Optional[PostComment]:
     )
 
 
-async def fetch_mastodon_posts_with_status(query: str, limit: int = 15) -> Tuple[List[RawPost], Dict[str, Any]]:
+async def fetch_mastodon_posts_with_status(
+    query: str,
+    limit: int = 15,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
+) -> Tuple[List[RawPost], Dict[str, Any]]:
     q = query.strip()
-    token_rec = get_token_record("mastodon")
+    token_rec = get_token_record("mastodon", user_id=user_id) if user_id is not None else None
     host = str(token_rec.get("instance") or "mastodon.social") if token_rec else "mastodon.social"
     req_urls: List[str] = []
     if token_rec and not q:
@@ -1618,9 +1629,15 @@ def _graph_error_detail(resp: httpx.Response, prefix: str) -> str:
     return f"{prefix} HTTP {resp.status_code}"
 
 
-async def _resolve_meta_token_async(platform: str, ai_config: Optional[AIConfig] = None) -> Optional[str]:
+async def _resolve_meta_token_async(
+    platform: str,
+    ai_config: Optional[AIConfig] = None,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
+) -> Optional[str]:
+    user_tok = await ensure_fresh_access_token(platform, user_id=user_id) if user_id is not None else None
     return (
-        await ensure_fresh_access_token(platform)
+        user_tok
         or (ai_config.meta_access_token if ai_config else None)
         or os.getenv("META_ACCESS_TOKEN")
     )
@@ -1629,9 +1646,11 @@ async def _resolve_meta_token_async(platform: str, ai_config: Optional[AIConfig]
 async def fetch_threads_posts_with_status(
     ai_config: Optional[AIConfig] = None,
     limit: int = 10,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
     """Unified Threads Graph API connector supporting OAuth token, settings token, or env token."""
-    token = await _resolve_meta_token_async("threads", ai_config)
+    token = await _resolve_meta_token_async("threads", ai_config, user_id=user_id)
     if not token:
         return [], {"status": "needs_auth", "detail": "Connect Threads OAuth or set META_ACCESS_TOKEN", "count": 0}
 
@@ -1719,8 +1738,10 @@ def _x_retry_wait_seconds(resp: httpx.Response, default_seconds: int = 900) -> i
 async def fetch_x_posts_with_status(
     query: str = "",
     limit: int = 10,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
-    oauth_tok = await ensure_fresh_access_token("x")
+    oauth_tok = await ensure_fresh_access_token("x", user_id=user_id) if user_id is not None else None
     token = oauth_tok or os.getenv("X_BEARER_TOKEN")
     if not token:
         return [], {"status": "needs_auth", "detail": "Connect X OAuth or set X_BEARER_TOKEN", "count": 0}
@@ -2002,8 +2023,10 @@ async def fetch_x_posts(limit: int = 10, query: str = "") -> List[RawPost]:
 async def fetch_facebook_posts_with_status(
     ai_config: Optional[AIConfig] = None,
     limit: int = 10,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
-    token = await _resolve_meta_token_async("facebook", ai_config)
+    token = await _resolve_meta_token_async("facebook", ai_config, user_id=user_id)
     if not token:
         return [], {"status": "needs_auth", "detail": "Connect Facebook/Meta OAuth or set META_ACCESS_TOKEN", "count": 0}
     try:
@@ -2096,8 +2119,10 @@ async def fetch_facebook_posts(limit: int = 10, ai_config: Optional[AIConfig] = 
 async def fetch_instagram_posts_with_status(
     ai_config: Optional[AIConfig] = None,
     limit: int = 10,
+    *,
+    user_id: Optional[str] = DEFAULT_USER_ID,
 ) -> Tuple[List[RawPost], Dict[str, Any]]:
-    token = await _resolve_meta_token_async("instagram", ai_config)
+    token = await _resolve_meta_token_async("instagram", ai_config, user_id=user_id)
     if not token:
         return [], {"status": "needs_auth", "detail": "Connect Instagram/Meta OAuth or set META_ACCESS_TOKEN", "count": 0}
     try:

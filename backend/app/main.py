@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from urllib.parse import urlparse
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -51,6 +53,19 @@ from app.services.admin import (
     verify_admin_password,
     verify_session_token,
 )
+from app.services.auth import (
+    USER_COOKIE_NAME,
+    USER_SESSION_TTL_SECONDS,
+    authenticate_user,
+    create_user_session_token,
+    is_public_signup_enabled,
+    issue_personal_api_token,
+    list_user_api_tokens,
+    register_user,
+    resolve_user_from_api_token,
+    revoke_user_api_token,
+    verify_user_session_token,
+)
 from app.services.connectors import (
     get_curated_demo_posts,
     get_global_content_sites,
@@ -70,9 +85,12 @@ from app.services.oauth import (
 )
 from app.services.digest import build_signal_digest
 from app.services.pipeline import process_feed
+from app.services.ratelimit import check_rate_limit, extract_client_ip
 from app.services.reader import fetch_and_extract_article, fetch_public_text_resource
 from app.services.store import (
+    DEFAULT_USER_ID,
     add_community_note,
+    claim_legacy_owner_data,
     clear_llm_caches,
     create_user_post,
     delete_oauth_app_config,
@@ -94,6 +112,36 @@ from app.services.translator import SUPPORTED_LANGUAGES, _TRANSLATION_CACHE, tra
 
 load_dotenv(override=True)
 
+
+def _normalize_origin(raw: str) -> str:
+    val = (raw or "").strip().rstrip("/")
+    if not val:
+        return ""
+    parsed = urlparse(val)
+    if parsed.scheme in {"http", "https"} and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}"
+    return ""
+
+
+def _build_allowed_origins() -> List[str]:
+    origins = [
+        "https://sam-vaad.online",
+        "https://www.sam-vaad.online",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "https://127.0.0.1:8000",
+        "https://localhost:8000",
+    ]
+    pub = _normalize_origin(os.getenv("PUBLIC_BASE_URL", ""))
+    if pub:
+        origins.append(pub)
+    for item in (os.getenv("CORS_ORIGINS") or "").split(","):
+        norm = _normalize_origin(item)
+        if norm:
+            origins.append(norm)
+    return list(dict.fromkeys(origins))
+
+
 app = FastAPI(
     title="Samvad Social Meta API",
     description=(
@@ -105,12 +153,116 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_build_allowed_origins(),
+    allow_origin_regex=r"^chrome-extension://[a-z]{32}$",
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Admin-Token"],
 )
 app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+
+_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' https://esm.run https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' https: http: data: blob:; "
+    "media-src 'self' https: http: blob:; "
+    "frame-src https://www.youtube.com https://www.youtube-nocookie.com; "
+    "worker-src 'self' blob:; "
+    "connect-src 'self' https:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+@app.middleware("http")
+async def security_and_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if _request_is_https(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
+    path = request.url.path
+    if path in {"/", "/admin"}:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers.setdefault("Content-Security-Policy", _CSP_POLICY)
+    elif path.startswith("/api/admin/") or path.startswith("/api/auth/"):
+        response.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/assets/") and response.status_code == 200:
+        if request.query_params.get("v"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "public, max-age=3600"
+    return response
+
+
+def _get_current_user(request: Request) -> Optional[Dict[str, Any]]:
+    cookie_tok = request.cookies.get(USER_COOKIE_NAME)
+    if cookie_tok:
+        user = verify_user_session_token(cookie_tok)
+        if user:
+            return user
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        raw_tok = auth_header[7:].strip()
+        if raw_tok.startswith("sv_"):
+            user = resolve_user_from_api_token(raw_tok)
+            if user:
+                return user
+    if _is_admin_authenticated(request):
+        return {
+            "id": DEFAULT_USER_ID,
+            "username": "owner",
+            "email": "",
+            "display_name": "Samvad Owner",
+            "role": "owner",
+            "created_at": "",
+        }
+    return None
+
+
+def _require_user(request: Request) -> Dict[str, Any]:
+    user = _get_current_user(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Sign in required to perform this action.")
+    return user
+
+
+def _set_user_cookie(response: Response, request: Request, user_id: str) -> None:
+    token = create_user_session_token(user_id)
+    response.set_cookie(
+        key=USER_COOKIE_NAME,
+        value=token,
+        max_age=USER_SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request),
+        path="/",
+    )
+
+
+def _enforce_rate_limit(
+    request: Request,
+    bucket: str,
+    *,
+    limit: int,
+    window_seconds: int,
+    user: Optional[Dict[str, Any]] = None,
+) -> None:
+    ident = f"u:{user['id']}" if user else f"ip:{extract_client_ip(request)}"
+    allowed, retry_after = check_rate_limit(bucket, ident, limit=limit, window_seconds=window_seconds)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Rate limit exceeded. Try again in {retry_after}s.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 @app.get("/api/health")
@@ -129,22 +281,113 @@ async def health() -> Dict[str, object]:
 
 
 class IngestFeedRequest(BaseModel):
-    posts: list[RawPost]
+    posts: list[RawPost] = Field(..., max_length=100)
+
+
+class UserRegisterRequest(BaseModel):
+    username: str
+    password: str
+    email: str = ""
+    display_name: str = ""
+
+
+class UserLoginRequest(BaseModel):
+    identifier: str
+    password: str
+
+
+class CreateTokenRequest(BaseModel):
+    label: str = "Chrome Extension"
+
+
+class ClaimOwnerDataRequest(BaseModel):
+    user_id: str
+
+
+@app.get("/api/auth/me")
+async def api_auth_me(request: Request) -> Dict[str, Any]:
+    user = _get_current_user(request)
+    return {
+        "authenticated": bool(user),
+        "user": user,
+        "signup_enabled": is_public_signup_enabled(),
+    }
+
+
+@app.post("/api/auth/register")
+async def api_auth_register(req: UserRegisterRequest, request: Request, response: Response) -> Dict[str, Any]:
+    _enforce_rate_limit(request, "auth", limit=10, window_seconds=300)
+    try:
+        user = register_user(
+            username=req.username,
+            password=req.password,
+            email=req.email,
+            display_name=req.display_name,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _set_user_cookie(response, request, user["id"])
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/auth/login")
+async def api_auth_login(req: UserLoginRequest, request: Request, response: Response) -> Dict[str, Any]:
+    _enforce_rate_limit(request, "auth", limit=10, window_seconds=300)
+    user = authenticate_user(req.identifier, req.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid username/email or password.")
+    _set_user_cookie(response, request, user["id"])
+    return {"authenticated": True, "user": user}
+
+
+@app.post("/api/auth/logout")
+async def api_auth_logout(response: Response) -> Dict[str, bool]:
+    response.delete_cookie(key=USER_COOKIE_NAME, path="/")
+    return {"authenticated": False}
+
+
+@app.get("/api/auth/tokens")
+async def api_auth_list_tokens(request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return {"tokens": list_user_api_tokens(user["id"])}
+
+
+@app.post("/api/auth/tokens")
+async def api_auth_create_token(req: CreateTokenRequest, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    _enforce_rate_limit(request, "auth_token", limit=10, window_seconds=300, user=user)
+    if user["id"] == DEFAULT_USER_ID:
+        raise HTTPException(status_code=400, detail="Create and sign in with a member account to issue personal sync tokens.")
+    return issue_personal_api_token(user["id"], label=req.label)
+
+
+@app.delete("/api/auth/tokens/{token_id}")
+async def api_auth_delete_token(token_id: str, request: Request) -> Dict[str, bool]:
+    user = _require_user(request)
+    return {"revoked": revoke_user_api_token(user["id"], token_id)}
 
 
 @app.post("/api/feed/process", response_model=FeedResponse)
-async def api_process_feed(req: FeedRequest) -> FeedResponse:
-    return await process_feed(req)
+async def api_process_feed(req: FeedRequest, request: Request) -> FeedResponse:
+    user = _get_current_user(request)
+    _enforce_rate_limit(request, "feed", limit=120 if user else 60, window_seconds=60, user=user)
+    return await process_feed(req, user_id=user["id"] if user else None)
 
 
 @app.post("/api/feed/ingest")
-async def api_ingest_feed(req: IngestFeedRequest) -> Dict[str, int]:
-    saved = ingest_synced_posts(req.posts)
+async def api_ingest_feed(req: IngestFeedRequest, request: Request) -> Dict[str, int]:
+    user = _require_user(request)
+    _enforce_rate_limit(request, "ingest", limit=30, window_seconds=60, user=user)
+    saved = ingest_synced_posts(req.posts, owner_user_id=user["id"], visibility="private")
     return {"ingested": saved}
 
 
 @app.post("/api/translate", response_model=TranslateResponse)
-async def api_translate(req: TranslateRequest) -> TranslateResponse:
+async def api_translate(req: TranslateRequest, request: Request) -> TranslateResponse:
+    user = _get_current_user(request)
+    _enforce_rate_limit(request, "translate", limit=60 if user else 30, window_seconds=60, user=user)
     translated, src_lang, is_tr, engine = await translate_text(
         text=req.text,
         target_language=req.target_language,
@@ -162,7 +405,9 @@ async def api_translate(req: TranslateRequest) -> TranslateResponse:
 
 
 @app.post("/api/articles/extract", response_model=ArticleExtractResponse)
-async def api_extract_article(req: ArticleExtractRequest) -> ArticleExtractResponse:
+async def api_extract_article(req: ArticleExtractRequest, request: Request) -> ArticleExtractResponse:
+    user = _get_current_user(request)
+    _enforce_rate_limit(request, "reader", limit=60 if user else 30, window_seconds=60, user=user)
     try:
         result = await fetch_and_extract_article(
             url=req.url,
@@ -177,7 +422,9 @@ async def api_extract_article(req: ArticleExtractRequest) -> ArticleExtractRespo
 
 
 @app.post("/api/feed/digest", response_model=DigestResponse)
-async def api_feed_digest(req: DigestRequest) -> DigestResponse:
+async def api_feed_digest(req: DigestRequest, request: Request) -> DigestResponse:
+    user = _get_current_user(request)
+    _enforce_rate_limit(request, "digest", limit=60 if user else 30, window_seconds=60, user=user)
     result = await build_signal_digest(
         posts=req.posts,
         stats=req.stats,
@@ -188,7 +435,9 @@ async def api_feed_digest(req: DigestRequest) -> DigestResponse:
 
 
 @app.post("/api/connectors/fetch", response_model=ConnectorFetchResponse)
-async def api_connectors_proxy_fetch(req: ConnectorFetchRequest) -> ConnectorFetchResponse:
+async def api_connectors_proxy_fetch(req: ConnectorFetchRequest, request: Request) -> ConnectorFetchResponse:
+    user = _get_current_user(request)
+    _enforce_rate_limit(request, "proxy_fetch", limit=60 if user else 30, window_seconds=60, user=user)
     try:
         final_url, ctype, body = await fetch_public_text_resource(req.url, allow_json=True)
         return ConnectorFetchResponse(url=final_url, content_type=ctype, body=body)
@@ -199,7 +448,9 @@ async def api_connectors_proxy_fetch(req: ConnectorFetchRequest) -> ConnectorFet
 
 
 @app.post("/api/connectors/resolve", response_model=ConnectorResolveResponse)
-async def api_connectors_resolve(req: ConnectorResolveRequest) -> ConnectorResolveResponse:
+async def api_connectors_resolve(req: ConnectorResolveRequest, request: Request) -> ConnectorResolveResponse:
+    user = _get_current_user(request)
+    _enforce_rate_limit(request, "proxy_resolve", limit=60 if user else 30, window_seconds=60, user=user)
     try:
         resolved = await resolve_connector_source(req.input, kind=req.kind)
         return ConnectorResolveResponse(**resolved)
@@ -228,7 +479,9 @@ def _startup_init() -> None:
 
 
 @app.post("/api/posts/compose")
-async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
+async def api_compose_post(req: ComposeRequest, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    _enforce_rate_limit(request, "compose", limit=20, window_seconds=60, user=user)
     body_text = req.text.strip()
     headline = (req.headline or "").strip()[:140]
     text = f"{headline}\n\n{body_text}" if headline and not body_text.startswith(headline) else body_text
@@ -257,11 +510,14 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
     # Create candidate post (not persisted yet until originality & signal checks pass)
     from app.schemas import Platform, RawPost
 
+    author_name = req.author.strip() or user.get("display_name") or user.get("username") or "Samvad Member"
+    author_handle = req.author_handle.strip() or f"@{user.get('username', 'member')}"
+
     candidate = RawPost(
         id="compose-check",
         platform=Platform.MANUAL,
-        author=req.author.strip() or "Samvad Member",
-        author_handle=req.author_handle.strip() or "@member",
+        author=author_name,
+        author_handle=author_handle,
         author_verified=False,
         author_followers=0,
         text=text,
@@ -276,7 +532,7 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
             detail=f"Filtered as noise ({noise.reason}). Remove engagement-bait or add substantive detail.",
         )
 
-    existing = get_curated_demo_posts() + list_user_posts()
+    existing = get_curated_demo_posts() + list_user_posts(viewer_user_id=user["id"], include_private=False)
     _, suppressed = deduplicate_posts(existing + [candidate])
     if any(item.id == "compose-check" for item in suppressed):
         raise HTTPException(
@@ -285,8 +541,8 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
         )
 
     saved = create_user_post(
-        author=req.author,
-        author_handle=req.author_handle,
+        author=author_name,
+        author_handle=author_handle,
         text=text,
         external_urls=urls,
         image_url=req.image_url,
@@ -296,6 +552,8 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
         thread_parts=thread_parts,
         notes_policy=notes_policy,
         language=language,
+        owner_user_id=user["id"],
+        visibility="public",
     )
     fact_score, fact_tier, fact_summary, _, _ = score_factuality_deterministic(saved, canon, urls, 0)
     translated, src_lang, is_tr, engine = await translate_text(
@@ -318,22 +576,25 @@ async def api_compose_post(req: ComposeRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/posts/{post_id}/bookmark")
-async def api_toggle_bookmark(post_id: str) -> Dict[str, Any]:
-    return {"post_id": post_id, "bookmarked": toggle_bookmark(post_id)}
+async def api_toggle_bookmark(post_id: str, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return {"post_id": post_id, "bookmarked": toggle_bookmark(post_id, user_id=user["id"])}
 
 
 @app.post("/api/posts/{post_id}/endorse")
-async def api_endorse_post(post_id: str) -> Dict[str, Any]:
+async def api_endorse_post(post_id: str, request: Request) -> Dict[str, Any]:
+    _require_user(request)
     return {"post_id": post_id, "endorsements": endorse_post(post_id)}
 
 
 @app.post("/api/posts/{post_id}/notes")
-async def api_add_community_note(post_id: str, req: CommunityNoteRequest) -> Dict[str, Any]:
+async def api_add_community_note(post_id: str, req: CommunityNoteRequest, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
     if len(req.note_text.strip()) < 8:
         raise HTTPException(status_code=422, detail="Community note must be at least 8 characters.")
     note = add_community_note(
         post_id=post_id,
-        author=req.author,
+        author=req.author.strip() or user.get("display_name") or user.get("username") or "Community Reviewer",
         note_text=req.note_text,
         source_url=req.source_url,
     )
@@ -341,38 +602,45 @@ async def api_add_community_note(post_id: str, req: CommunityNoteRequest) -> Dic
 
 
 @app.post("/api/authors/follow")
-async def api_follow_author(req: FollowRequest) -> Dict[str, Any]:
-    return {"author_handle": req.author_handle, "following": toggle_follow(req.author_handle)}
+async def api_follow_author(req: FollowRequest, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return {"author_handle": req.author_handle, "following": toggle_follow(req.author_handle, user_id=user["id"])}
 
 
 @app.post("/api/posts/{post_id}/view")
-async def api_record_post_view(post_id: str, req: ViewPostRequest) -> Dict[str, Any]:
-    return record_post_view(post_id, req.session_id)
+async def api_record_post_view(post_id: str, req: ViewPostRequest, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return record_post_view(post_id, req.session_id, user_id=user["id"])
 
 
 @app.post("/api/posts/{post_id}/wake")
-async def api_wake_post(post_id: str) -> Dict[str, Any]:
-    return {"post_id": post_id, "woken": wake_post(post_id)}
+async def api_wake_post(post_id: str, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return {"post_id": post_id, "woken": wake_post(post_id, user_id=user["id"])}
 
 
 @app.post("/api/posts/{post_id}/hide")
-async def api_hide_post(post_id: str) -> Dict[str, Any]:
-    return hide_post(post_id)
+async def api_hide_post(post_id: str, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return hide_post(post_id, user_id=user["id"])
 
 
 @app.delete("/api/posts/{post_id}/hide")
-async def api_unhide_post(post_id: str) -> Dict[str, Any]:
-    return {"post_id": post_id, "unhidden": unhide_post(post_id)}
+async def api_unhide_post(post_id: str, request: Request) -> Dict[str, Any]:
+    user = _require_user(request)
+    return {"post_id": post_id, "unhidden": unhide_post(post_id, user_id=user["id"])}
 
 
 @app.get("/api/account/status")
-async def api_account_status() -> Dict[str, object]:
-    return account_status()
+async def api_account_status(request: Request) -> Dict[str, object]:
+    user = _get_current_user(request)
+    return account_status(user_id=user["id"] if user else None)
 
 
 @app.get("/api/oauth/status")
-async def oauth_status() -> Dict[str, object]:
-    return account_status()
+async def oauth_status(request: Request) -> Dict[str, object]:
+    user = _get_current_user(request)
+    return account_status(user_id=user["id"] if user else None)
 
 
 class TokenConnectRequest(BaseModel):
@@ -392,6 +660,8 @@ def _oauth_popup_response(provider: str, ok: bool, detail: str = "") -> HTMLResp
     msg = detail or ("Connected! You can close this window." if ok else "Authentication failed.")
     safe_msg_html = html.escape(msg)
     payload_json = json.dumps({"type": "samvad_oauth_done", "provider": provider, "ok": bool(ok), "detail": msg})
+    target_origin = _normalize_origin(os.getenv("PUBLIC_BASE_URL", "")) or ""
+    target_origin_js = json.dumps(target_origin)
     close_stmt = "window.close();" if ok else ""
     close_btn_html = "" if ok else '<p style="margin-top:16px;"><button id="close-btn" type="button" style="padding:8px 20px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;font-weight:600;">Close</button></p>'
     html_doc = f"""<!doctype html>
@@ -404,7 +674,8 @@ const btn = document.getElementById("close-btn");
 if (btn) btn.addEventListener("click", () => window.close());
 try {{
   if (window.opener) {{
-    window.opener.postMessage({payload_json}, "*");
+    const targetOrigin = {target_origin_js} || window.location.origin;
+    window.opener.postMessage({payload_json}, targetOrigin);
     {close_stmt}
   }} else if ({str(ok).lower()}) {{
     window.location.replace("/?{status_key}={status_val}");
@@ -441,9 +712,10 @@ document.getElementById('close-btn').addEventListener('click', () => window.clos
 
 @app.get("/api/oauth/mastodon/connect")
 async def oauth_mastodon_connect(request: Request, instance: str = "mastodon.social"):
+    user = _require_user(request)
     try:
         req_base = f"{request.url.scheme}://{request.url.netloc}"
-        authorization_url, _ = await create_mastodon_authorization(instance, base_url=req_base)
+        authorization_url, _ = await create_mastodon_authorization(instance, base_url=req_base, user_id=user["id"])
         return RedirectResponse(authorization_url, status_code=302)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -457,6 +729,7 @@ async def oauth_set_app_config(
     client_secret: str = Form(""),
     redirect_uri: str = Form(""),
 ):
+    user = _require_user(request)
     public_base = os.getenv("PUBLIC_BASE_URL", "http://127.0.0.1:8000")
     if "localhost" not in public_base and "127.0.0.1" not in public_base:
         raise HTTPException(status_code=403, detail="OAuth app configuration is managed via server environment variables.")
@@ -484,35 +757,39 @@ async def oauth_set_app_config(
         provider,
         base_url=req_base if provider == "x" else None,
         redirect_uri_override=redirect_uri.strip() or None,
+        user_id=user["id"],
     )
     return RedirectResponse(authorization_url, status_code=302)
 
 
 @app.get("/api/oauth/{provider}/connect")
 async def oauth_connect(request: Request, provider: str):
+    user = _require_user(request)
     try:
         req_base = f"{request.url.scheme}://{request.url.netloc}"
         base_override = req_base if "localhost" in request.url.netloc else None
-        authorization_url, _ = create_authorization(provider, base_url=base_override)
+        authorization_url, _ = create_authorization(provider, base_url=base_override, user_id=user["id"])
         return RedirectResponse(authorization_url, status_code=302)
     except ValueError as exc:
         return _oauth_setup_popup_html(provider, str(exc))
 
 
 @app.post("/api/oauth/bluesky/session")
-async def oauth_bluesky_session(req: BlueskyConnectRequest) -> Dict[str, object]:
+async def oauth_bluesky_session(req: BlueskyConnectRequest, request: Request) -> Dict[str, object]:
+    user = _require_user(request)
     try:
-        return await connect_bluesky_session(req.identifier, req.app_password)
+        return await connect_bluesky_session(req.identifier, req.app_password, user_id=user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/oauth/{provider}/token")
-async def oauth_save_token(provider: str, req: TokenConnectRequest) -> Dict[str, object]:
+async def oauth_save_token(provider: str, req: TokenConnectRequest, request: Request) -> Dict[str, object]:
+    user = _require_user(request)
     if provider not in {"x", "facebook", "threads", "instagram", "meta", "mastodon", "bluesky"}:
         raise HTTPException(status_code=400, detail="Unsupported provider")
     try:
-        return save_direct_token(provider, req.access_token, account=req.account, instance=req.instance)
+        return save_direct_token(provider, req.access_token, account=req.account, instance=req.instance, user_id=user["id"])
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -578,8 +855,9 @@ async def oauth_mastodon_callback(code: str = "", state: str = "", error: str = 
 
 
 @app.get("/api/connectors/status")
-async def api_connectors_status() -> Dict[str, object]:
-    oauth = account_status()
+async def api_connectors_status(request: Request) -> Dict[str, object]:
+    user = _get_current_user(request)
+    oauth = account_status(user_id=user["id"] if user else None)
     has_meta_token = bool(os.getenv("META_ACCESS_TOKEN"))
     has_x_token = bool(os.getenv("X_BEARER_TOKEN")) or bool(oauth.get("x", {}).get("connected"))
     global_sites = get_global_content_sites()
@@ -648,12 +926,14 @@ async def api_connectors_status() -> Dict[str, object]:
 
 
 @app.post("/api/oauth/{provider}/disconnect")
-async def oauth_disconnect(provider: str) -> Dict[str, bool]:
-    disconnect(provider)
+async def oauth_disconnect(provider: str, request: Request) -> Dict[str, bool]:
+    user = _require_user(request)
+    uid = user["id"]
+    disconnect(provider, user_id=uid)
     if provider == "meta":
-        disconnect("facebook")
-        disconnect("threads")
-        disconnect("instagram")
+        disconnect("facebook", user_id=uid)
+        disconnect("threads", user_id=uid)
+        disconnect("instagram", user_id=uid)
     return {"disconnected": True}
 
 
@@ -736,6 +1016,7 @@ async def api_admin_status(request: Request) -> Dict[str, object]:
 
 @app.post("/api/admin/bootstrap")
 async def api_admin_bootstrap(req: AdminLoginRequest, request: Request, response: Response) -> Dict[str, object]:
+    _enforce_rate_limit(request, "admin_auth", limit=10, window_seconds=300)
     if is_admin_configured():
         raise HTTPException(status_code=400, detail="Admin password is already configured.")
     if not is_local_host(_request_host(request)):
@@ -753,6 +1034,7 @@ async def api_admin_bootstrap(req: AdminLoginRequest, request: Request, response
 
 @app.post("/api/admin/login")
 async def api_admin_login(req: AdminLoginRequest, request: Request, response: Response) -> Dict[str, object]:
+    _enforce_rate_limit(request, "admin_auth", limit=10, window_seconds=300)
     if not is_admin_configured():
         raise HTTPException(status_code=400, detail="Admin password is not configured yet.")
     if not verify_admin_password(req.password):
@@ -782,7 +1064,7 @@ async def api_admin_get_config(request: Request) -> Dict[str, Any]:
     _require_admin(request)
     req_base = f"{'https' if _request_is_https(request) else request.url.scheme}://{_request_host(request)}"
     snapshot = get_admin_config_snapshot(request_base_url=req_base)
-    snapshot["connectors"] = await api_connectors_status()
+    snapshot["connectors"] = await api_connectors_status(request)
     return snapshot
 
 
@@ -805,10 +1087,16 @@ async def api_admin_update_config(req: AdminConfigUpdateRequest, request: Reques
 
     req_base = f"{'https' if _request_is_https(request) else request.url.scheme}://{_request_host(request)}"
     snapshot = get_admin_config_snapshot(request_base_url=req_base)
-    snapshot["connectors"] = await api_connectors_status()
+    snapshot["connectors"] = await api_connectors_status(request)
     snapshot["updated_keys"] = updated
     snapshot["cleared_keys"] = cleared
     return snapshot
+
+
+@app.post("/api/admin/claim-owner-data")
+async def api_admin_claim_owner_data(req: ClaimOwnerDataRequest, request: Request) -> Dict[str, int]:
+    _require_admin(request)
+    return claim_legacy_owner_data(req.user_id)
 
 
 @app.post("/api/admin/test-ai")
@@ -819,18 +1107,6 @@ async def api_admin_test_ai(req: AdminTestAIRequest, request: Request) -> Dict[s
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 if FRONTEND_DIR.exists():
-    @app.middleware("http")
-    async def disable_static_cache(request, call_next):
-        response = await call_next(request)
-        if request.url.path in {"/", "/admin"} or request.url.path.startswith("/api/admin/"):
-            response.headers["Cache-Control"] = "no-store"
-        elif request.url.path.startswith("/assets/") and response.status_code == 200:
-            if request.query_params.get("v"):
-                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-            else:
-                response.headers["Cache-Control"] = "public, max-age=3600"
-        return response
-
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR)), name="assets")
 
     @app.get("/")

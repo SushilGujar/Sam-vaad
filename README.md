@@ -47,7 +47,7 @@ Open **Profile Settings → Connected Social Accounts** and choose Connect. OAut
 
 ### 4. Load the Companion Chrome Extension
 1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select `/Users/sugu/git/social-meta-app/extension`.
+2. Click **Load unpacked** and select `/Users/sugu/git/samvad/extension`.
 3. Visit Threads, Facebook, Instagram, X, Bluesky, Mastodon, or Reddit and click the Samvad icon to open the Side Panel.
 
 ## Running Tests

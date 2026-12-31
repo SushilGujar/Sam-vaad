@@ -257,7 +257,14 @@ class TestVerityFeedPipeline(unittest.TestCase):
             prev = os.environ.get("SAMVAD_DB_PATH")
             os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "test_samvad.db")
             try:
+                from app.services.ratelimit import clear_rate_limits
+                clear_rate_limits()
                 client = TestClient(app)
+                reg = client.post(
+                    "/api/auth/register",
+                    json={"username": "composetester", "password": "strongpassword123"},
+                )
+                self.assertEqual(reg.status_code, 200)
 
                 # OAuth / account status endpoints should return 200 cleanly
                 self.assertEqual(client.get("/api/account/status").status_code, 200)
@@ -357,7 +364,14 @@ class TestVerityFeedPipeline(unittest.TestCase):
                 self.assertEqual(r2["sleep_seconds"], s2)
 
                 # Pipeline hides sleeping post from original_posts and exposes it in sleeping_posts
+                from app.services.ratelimit import clear_rate_limits
+                clear_rate_limits()
                 client = TestClient(app)
+                reg = client.post(
+                    "/api/auth/register",
+                    json={"username": "sleeptester", "password": "strongpassword123"},
+                )
+                self.assertEqual(reg.status_code, 200)
                 v_resp = client.post("/api/posts/ms-201/view", json={"session_id": "sess-api-1"})
                 self.assertEqual(v_resp.status_code, 200)
                 self.assertEqual(v_resp.json()["view_sessions"], 1)
@@ -602,7 +616,14 @@ class TestVerityFeedPipeline(unittest.TestCase):
             prev = os.environ.get("SAMVAD_DB_PATH")
             os.environ["SAMVAD_DB_PATH"] = str(Path(tmpdir) / "test_samvad.db")
             try:
+                from app.services.ratelimit import clear_rate_limits
+                clear_rate_limits()
                 client = TestClient(app)
+                reg = client.post(
+                    "/api/auth/register",
+                    json={"username": "editorialtester", "password": "strongpassword123"},
+                )
+                self.assertEqual(reg.status_code, 200)
                 tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
                 resp = client.post(
                     "/api/posts/compose",

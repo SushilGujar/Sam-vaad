@@ -1128,6 +1128,179 @@
     color: var(--text);
   }
 
+  .header-signin-btn {
+    appearance: none;
+    border: 1px solid color-mix(in oklab, var(--border) 90%, transparent);
+    background: color-mix(in oklab, var(--surface) 85%, transparent);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 0.34rem 0.78rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .header-signin-btn:hover,
+  .header-signin-btn:focus-visible {
+    border-color: var(--accent);
+    background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  }
+  .header-signin-btn[hidden] {
+    display: none;
+  }
+  .setting-row__identity {
+    display: grid;
+    gap: 0.12rem;
+  }
+  .setting-row__sub {
+    font-size: 0.76rem;
+    color: var(--muted);
+  }
+  .sync-token-box {
+    margin-block-start: 1.1rem;
+    padding-block-start: 1rem;
+    border-block-start: 1px solid var(--border);
+    display: grid;
+    gap: 0.65rem;
+  }
+  .sync-token-box__head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+  }
+  .sync-token-reveal {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: 0.6rem;
+    border: 1px solid color-mix(in oklab, var(--accent) 55%, var(--border));
+    background: color-mix(in oklab, var(--accent) 8%, var(--surface));
+  }
+  .sync-token-reveal[hidden] {
+    display: none;
+  }
+  .sync-token-reveal code {
+    font-size: 0.76rem;
+    word-break: break-all;
+    color: var(--text);
+  }
+  .sync-token-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.4rem;
+  }
+  .sync-token-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.45rem 0.6rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--border);
+    font-size: 0.79rem;
+  }
+  .sync-token-item__meta {
+    display: grid;
+    gap: 0.1rem;
+    min-inline-size: 0;
+  }
+  .sync-token-item__meta span {
+    font-size: 0.72rem;
+    color: var(--muted);
+  }
+
+  dialog.auth-dialog {
+    inline-size: min(24.5rem, 92vw);
+  }
+  .auth-body {
+    padding: 0.95rem 1.1rem 1.15rem;
+    display: grid;
+    gap: 0.85rem;
+  }
+  .auth-reason {
+    margin: 0;
+    padding: 0.5rem 0.7rem;
+    border-radius: 0.55rem;
+    background: color-mix(in oklab, var(--accent) 12%, transparent);
+    color: var(--text);
+    font-size: 0.8rem;
+  }
+  .auth-reason[hidden] {
+    display: none;
+  }
+  .auth-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.35rem;
+    padding: 0.22rem;
+    border-radius: 0.6rem;
+    background: var(--surface-alt);
+  }
+  .auth-tab {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    padding: 0.42rem 0.6rem;
+    border-radius: 0.45rem;
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .auth-tab.is-active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.14);
+  }
+  .auth-tab[hidden] {
+    display: none;
+  }
+  .auth-form,
+  .auth-register-fields {
+    display: grid;
+    gap: 0.7rem;
+  }
+  .auth-register-fields[hidden] {
+    display: none;
+  }
+  .auth-field {
+    display: grid;
+    gap: 0.28rem;
+  }
+  .auth-field label {
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .auth-field input {
+    inline-size: 100%;
+    padding: 0.55rem 0.7rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.88rem;
+  }
+  .auth-feedback {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--bad);
+    min-block-size: 1.1em;
+  }
+  .auth-submit-btn {
+    inline-size: 100%;
+    justify-content: center;
+  }
+
   /* Discoverable keyboard shortcuts & About modals */
   dialog.shortcuts-dialog {
     inline-size: min(24rem, 92vw);

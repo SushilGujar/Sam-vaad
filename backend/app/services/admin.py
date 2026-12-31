@@ -170,6 +170,23 @@ CONFIG_FIELDS: List[Dict[str, Any]] = [
         "placeholder": "https://sam-vaad.online",
         "description": "Canonical URL used to build OAuth redirect callback URIs (no trailing slash).",
     },
+    {
+        "key": "ALLOW_PUBLIC_SIGNUP",
+        "label": "Allow Public Sign-Up",
+        "group": "general",
+        "secret": False,
+        "default": "true",
+        "placeholder": "true or false",
+        "description": "Set to false to pause new public user registrations while keeping existing accounts active.",
+    },
+    {
+        "key": "CORS_ORIGINS",
+        "label": "Additional CORS Origins",
+        "group": "general",
+        "secret": False,
+        "placeholder": "https://sam-vaad.online",
+        "description": "Optional comma-separated extra allowed web origins (restart required if changed).",
+    },
 ]
 
 CONFIG_FIELD_MAP: Dict[str, Dict[str, Any]] = {f["key"]: f for f in CONFIG_FIELDS}

@@ -1,5 +1,6 @@
 const DEFAULT_SETTINGS = {
   apiBaseUrl: 'https://sam-vaad.online',
+  syncToken: '',
   targetLanguage: 'en',
   strictness: 'balanced',
   autoSync: true,
@@ -64,11 +65,19 @@ setupSidePanelBehavior();
 async function callBackend(path, payload) {
   const settings = await getSettings();
   const url = `${settings.apiBaseUrl}${path}`;
+  const headers = { 'Content-Type': 'application/json' };
+  const tok = String(settings.syncToken || '').trim();
+  if (tok) {
+    headers.Authorization = `Bearer ${tok}`;
+  }
   const resp = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   });
+  if (resp.status === 401) {
+    throw new Error('Sign in to Samvad and paste a Sync Token in this panel (Settings -> Connect Apps)');
+  }
   if (!resp.ok) {
     throw new Error(`Backend HTTP ${resp.status} (${settings.apiBaseUrl})`);
   }
