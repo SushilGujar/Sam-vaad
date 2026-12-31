@@ -239,10 +239,14 @@ function requireSignedIn(reason) {
 function updateAuthUI() {
   const user = state.user;
   const headerSignIn = document.getElementById('open-auth-btn');
+  const guestSettingsBtn = document.getElementById('open-guest-settings-btn');
+  const dpBtn = document.getElementById('open-profile-btn');
   const avatarFallback = document.querySelector('#open-profile-btn .profile-avatar__fallback');
   const previewFallback = document.getElementById('profile-preview-fallback');
   const accName = document.getElementById('settings-account-name');
   const accHandle = document.getElementById('settings-account-handle');
+  const menuName = document.getElementById('menu-account-name');
+  const menuHandle = document.getElementById('menu-account-handle');
   const settingsSignIn = document.getElementById('settings-signin-btn');
   const settingsSignOut = document.getElementById('settings-signout-btn');
   const regTab = document.getElementById('auth-tab-register');
@@ -251,15 +255,28 @@ function updateAuthUI() {
 
   if (user) {
     if (headerSignIn) headerSignIn.hidden = true;
-    const initial = String(user.display_name || user.username || 'S').trim().charAt(0).toUpperCase() || 'S';
+    if (guestSettingsBtn) guestSettingsBtn.hidden = true;
+    if (dpBtn) dpBtn.hidden = false;
+    const displayName = user.display_name || user.username;
+    const handleLine = `@${user.username}${user.email ? ` · ${user.email}` : ''}`;
+    const initial = String(displayName || 'S').trim().charAt(0).toUpperCase() || 'S';
     if (avatarFallback) avatarFallback.textContent = initial;
     if (previewFallback) previewFallback.textContent = initial;
-    if (accName) accName.textContent = user.display_name || user.username;
-    if (accHandle) accHandle.textContent = `@${user.username}${user.email ? ` · ${user.email}` : ''}`;
+    if (accName) accName.textContent = displayName;
+    if (accHandle) accHandle.textContent = handleLine;
+    if (menuName) menuName.textContent = displayName;
+    if (menuHandle) menuHandle.textContent = `@${user.username}`;
     if (settingsSignIn) settingsSignIn.hidden = true;
     if (settingsSignOut) settingsSignOut.hidden = false;
   } else {
     if (headerSignIn) headerSignIn.hidden = false;
+    if (guestSettingsBtn) guestSettingsBtn.hidden = false;
+    if (dpBtn) dpBtn.hidden = true;
+    try {
+      document.getElementById('account-menu-popover')?.hidePopover?.();
+    } catch {
+      // Ignore if not open
+    }
     if (avatarFallback) avatarFallback.textContent = 'S';
     if (previewFallback) previewFallback.textContent = 'S';
     if (accName) accName.textContent = 'Samvad';
@@ -359,12 +376,12 @@ function setupAuthUI() {
   tabLogin?.addEventListener('click', () => setMode('login'));
   tabRegister?.addEventListener('click', () => setMode('register'));
 
-  document.getElementById('open-auth-btn')?.addEventListener('click', () => openAuthDialog('', 'login'));
-  document.getElementById('settings-signin-btn')?.addEventListener('click', () => {
-    document.getElementById('profile-dialog')?.close();
-    openAuthDialog('', 'login');
-  });
-  document.getElementById('settings-signout-btn')?.addEventListener('click', async () => {
+  const performSignOut = async () => {
+    try {
+      document.getElementById('account-menu-popover')?.hidePopover?.();
+    } catch {
+      // Ignore
+    }
     await fetch('/api/auth/logout', { method: 'POST' });
     state.user = null;
     state.hiddenIds.clear();
@@ -372,7 +389,31 @@ function setupAuthUI() {
     await refreshSyncTokens();
     document.getElementById('profile-dialog')?.close();
     loadFeed();
+  };
+
+  document.getElementById('open-auth-btn')?.addEventListener('click', () => openAuthDialog('', 'login'));
+  document.getElementById('settings-signin-btn')?.addEventListener('click', () => {
+    document.getElementById('profile-dialog')?.close();
+    openAuthDialog('', 'login');
   });
+  document.getElementById('settings-signout-btn')?.addEventListener('click', performSignOut);
+  document.getElementById('menu-signout-btn')?.addEventListener('click', performSignOut);
+
+  const openSettingsAtTab = (tabIndex = 0) => {
+    try {
+      document.getElementById('account-menu-popover')?.hidePopover?.();
+    } catch {
+      // Ignore
+    }
+    const profileDialog = document.getElementById('profile-dialog');
+    if (!profileDialog) return;
+    syncProfile();
+    profileDialog._setWizardStep?.(tabIndex);
+    profileDialog.showModal();
+  };
+  document.getElementById('menu-settings-btn')?.addEventListener('click', () => openSettingsAtTab(0));
+  document.getElementById('menu-connect-btn')?.addEventListener('click', () => openSettingsAtTab(2));
+  document.getElementById('open-guest-settings-btn')?.addEventListener('click', () => openSettingsAtTab(0));
 
   document.getElementById('create-sync-token-btn')?.addEventListener('click', async () => {
     if (!requireSignedIn('Sign in to generate a personal Chrome Extension sync token.')) return;
@@ -5007,11 +5048,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   const dialog = document.getElementById('profile-dialog');
-  document.getElementById('open-profile-btn').addEventListener('click', () => {
-    syncProfile();
-    dialog._setWizardStep?.(0);
-    dialog.showModal();
-  });
+  if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+    document.getElementById('open-profile-btn')?.addEventListener('click', () => {
+      syncProfile();
+      dialog._setWizardStep?.(0);
+      dialog.showModal();
+    });
+  }
   document.getElementById('close-profile-btn').addEventListener('click', () => {
     applyTheme(state.prefs.theme || 'system');
     applyReadingStyle(state.prefs.readingFont || 'sans', state.prefs.readingSize || 'md');

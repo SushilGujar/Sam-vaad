@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=76">
-  <script type="module" src="/assets/app-native.js?v=82"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=77">
+  <script type="module" src="/assets/app-native.js?v=83"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -60,11 +60,28 @@
             <path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/>
           </svg>
         </button>
-        <button type="button" id="open-auth-btn" class="header-signin-btn" aria-label="Sign in to Samvad">Sign in</button>
-        <button type="button" id="open-profile-btn" class="profile-avatar" aria-label="Open profile settings" title="Settings" data-i18n-aria-label="header.profileAria">
+        <button type="button" id="open-guest-settings-btn" class="flat-icon-btn" aria-label="Open settings" title="Settings" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
+        <button type="button" id="open-auth-btn" class="header-signin-btn" aria-label="Sign in to Samvad" hidden>Sign in</button>
+        <button type="button" id="open-profile-btn" class="profile-avatar" popovertarget="account-menu-popover" aria-label="Account menu" title="Account" data-i18n-aria-label="header.profileAria" hidden>
           <span class="profile-avatar__fallback">S</span>
           <img id="profile-avatar-img" class="profile-avatar__image" alt="" hidden>
         </button>
+        <div id="account-menu-popover" popover="auto" class="account-menu-popover" role="menu" aria-label="Account menu">
+          <div class="account-menu__head">
+            <strong id="menu-account-name" class="account-menu__name">Samvad</strong>
+            <span id="menu-account-handle" class="account-menu__handle">@member</span>
+          </div>
+          <hr class="account-menu__sep">
+          <button type="button" role="menuitem" id="menu-settings-btn" class="account-menu__item">Settings</button>
+          <button type="button" role="menuitem" id="menu-connect-btn" class="account-menu__item">Connected Accounts</button>
+          <hr class="account-menu__sep">
+          <button type="button" role="menuitem" id="menu-signout-btn" class="account-menu__item account-menu__item--danger">Sign out</button>
+        </div>
       </div>
     </div>
   </header>
