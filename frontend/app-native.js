@@ -4606,10 +4606,66 @@ function getActivePostCardForShortcut() {
 }
 
 function setupKeyboardShortcuts() {
+  const shortcutsDlg = document.getElementById('shortcuts-dialog');
+  const aboutDlg = document.getElementById('about-dialog');
+  const profileDlg = document.getElementById('profile-dialog');
+
+  // Progressive enhancement fallbacks for Invoker Commands and closedby="any"
+  if (!('commandForElement' in HTMLButtonElement.prototype)) {
+    import('https://esm.run/invokers-polyfill').catch(() => {
+      document.getElementById('footer-about-btn')?.addEventListener('click', () => {
+        if (aboutDlg && !aboutDlg.open) aboutDlg.showModal();
+      });
+      document.getElementById('about-close-btn')?.addEventListener('click', () => aboutDlg?.close());
+      document.getElementById('shortcuts-close-btn')?.addEventListener('click', () => shortcutsDlg?.close());
+    });
+  }
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    for (const dlg of [shortcutsDlg, aboutDlg].filter(Boolean)) {
+      const isOutside = (e) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      dlg.addEventListener('pointerdown', (e) => { pressedOutside = isOutside(e); });
+      dlg.addEventListener('pointerup', (e) => { if (pressedOutside && isOutside(e)) dlg.close(); });
+    }
+  }
+
+  // Wire footer links
+  document.querySelectorAll('[data-footer-action]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const action = btn.dataset.footerAction;
+      if (action === 'briefing') {
+        openSignalBriefing();
+      } else if (profileDlg) {
+        const tabMap = { appearance: 0, sources: 1, connect: 2 };
+        syncProfile();
+        profileDlg._setWizardStep?.(tabMap[action] ?? 0);
+        profileDlg.showModal();
+      }
+    });
+  });
+
   document.addEventListener('keydown', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || document.querySelector('dialog[open]')) return;
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (e.key === '?') {
+      if (shortcutsDlg?.open) {
+        e.preventDefault();
+        shortcutsDlg.close();
+        return;
+      }
+      if (!document.querySelector('dialog[open]') && shortcutsDlg) {
+        e.preventDefault();
+        shortcutsDlg.showModal();
+        return;
+      }
+    }
+
+    if (document.querySelector('dialog[open]')) return;
     if (e.key === '/') {
       e.preventDefault();
       if (document.documentElement.dataset.focusMode === 'true') {

@@ -9,8 +9,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&display=swap">
-  <link rel="stylesheet" href="/assets/styles.css?v=70">
-  <script type="module" src="/assets/app-native.js?v=78"></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=75">
+  <script type="module" src="/assets/app-native.js?v=81"></script>
 </head>
 <body>
   <a href="#main-content" class="skip-link" data-i18n="app.skipToFeed">Skip to curated feed</a>
@@ -130,7 +130,17 @@
   </main>
 
   <footer class="site-footer">
-    <p>Samvad · Original posts · Anti-bot trending · Source cues &amp; Community Notes · Shortcuts: <code>/</code> search · <code>n</code> post · <code>j/k</code> nav · <code>r</code> read · <code>b</code> save · <code>x</code> hide · <code>d</code> briefing · <code>f</code> focus</p>
+    <nav class="site-footer__inner" aria-label="Footer">
+      <span class="site-footer__copy">© 2026 Samvad</span>
+      <span class="site-footer__dot" aria-hidden="true">·</span>
+      <button type="button" id="footer-about-btn" class="site-footer__link" commandfor="about-dialog" command="show-modal">About</button>
+      <span class="site-footer__dot" aria-hidden="true">·</span>
+      <button type="button" class="site-footer__link" data-footer-action="sources">Sources</button>
+      <span class="site-footer__dot" aria-hidden="true">·</span>
+      <button type="button" class="site-footer__link" data-footer-action="connect">Connect</button>
+      <span class="site-footer__dot" aria-hidden="true">·</span>
+      <button type="button" class="site-footer__link" data-footer-action="briefing">Briefing</button>
+    </nav>
   </footer>
 
   <nav class="feed-nav-dock" aria-label="Quick post navigation">
@@ -735,6 +745,48 @@
         <button type="button" id="lightbox-next-btn" class="lightbox-nav-btn lightbox-nav-btn--next" aria-label="Next image" hidden>›</button>
       </div>
       <div id="lightbox-caption" class="lightbox-caption" hidden></div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: About Samvad -->
+  <dialog id="about-dialog" class="shortcuts-dialog about-dialog" closedby="any" aria-labelledby="about-title">
+    <div class="shortcuts-sheet">
+      <header class="shortcuts-header">
+        <h1 id="about-title" class="shortcuts-title">About Samvad</h1>
+        <button type="button" id="about-close-btn" class="flat-icon-btn flat-icon-btn--sm" commandfor="about-dialog" command="close" aria-label="Close about dialog" autofocus>✕</button>
+      </header>
+      <div class="about-body">
+        <p class="about-lead">Samvad brings cross-platform reporting and social commentary into one calm, original-first feed.</p>
+        <ul class="about-pillars">
+          <li><strong>Original only</strong> — clusters reposts and cross-posts so the earliest primary source leads.</li>
+          <li><strong>Noise filtered</strong> — strips engagement bait, spam, and low-signal clutter while preserving visual media.</li>
+          <li><strong>Transparent scoring</strong> — evaluates citations, specificity, and cross-source corroboration with optional search grounding.</li>
+          <li><strong>Native translation</strong> — detects languages automatically and translates inline with one-tap access to the original.</li>
+        </ul>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Discoverable Keyboard Shortcuts (press ? anywhere) -->
+  <dialog id="shortcuts-dialog" class="shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-title">
+    <div class="shortcuts-sheet">
+      <header class="shortcuts-header">
+        <h1 id="shortcuts-title" class="shortcuts-title">Keyboard shortcuts</h1>
+        <button type="button" id="shortcuts-close-btn" class="flat-icon-btn flat-icon-btn--sm" commandfor="shortcuts-dialog" command="close" aria-label="Close shortcuts" autofocus>✕</button>
+      </header>
+      <dl class="shortcuts-list">
+        <div class="shortcuts-row"><dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next / previous post</dd></div>
+        <div class="shortcuts-row"><dt><kbd>/</kbd></dt><dd>Search feed</dd></div>
+        <div class="shortcuts-row"><dt><kbd>n</kbd></dt><dd>New post</dd></div>
+        <div class="shortcuts-row"><dt><kbd>r</kbd></dt><dd>Open article reader</dd></div>
+        <div class="shortcuts-row"><dt><kbd>b</kbd></dt><dd>Save / bookmark</dd></div>
+        <div class="shortcuts-row"><dt><kbd>t</kbd></dt><dd>Toggle original / translated</dd></div>
+        <div class="shortcuts-row"><dt><kbd>x</kbd></dt><dd>Hide post forever</dd></div>
+        <div class="shortcuts-row"><dt><kbd>d</kbd></dt><dd>Signal Briefing</dd></div>
+        <div class="shortcuts-row"><dt><kbd>f</kbd></dt><dd>Focus mode</dd></div>
+        <div class="shortcuts-row"><dt><kbd>?</kbd></dt><dd>Show / hide shortcuts</dd></div>
+        <div class="shortcuts-row"><dt><kbd>Esc</kbd></dt><dd>Close or exit focus</dd></div>
+      </dl>
     </div>
   </dialog>
 </body>

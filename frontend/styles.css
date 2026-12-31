@@ -156,6 +156,12 @@
     text-rendering: optimizeLegibility;
   }
 
+  body:not(.admin-body) {
+    min-block-size: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+
   a {
     color: var(--accent);
     text-underline-offset: 0.18em;
@@ -568,6 +574,8 @@
   }
 
   .shell {
+    flex: 1 0 auto;
+    inline-size: 100%;
     max-inline-size: 72rem;
     margin-inline: auto;
     padding: 1.15rem 1rem 3rem;
@@ -1082,12 +1090,145 @@
   }
 
   .site-footer {
-    max-inline-size: 54rem;
-    margin-inline: auto;
-    padding: 1rem;
-    font-size: 0.8rem;
+    margin-block-start: 2rem;
+    padding-block: 1.1rem 3.5rem;
+    padding-inline: 1rem;
+    border-block-start: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
     color: var(--muted);
-    border-block-start: 1px solid var(--border);
+  }
+  .site-footer__inner {
+    max-inline-size: 72rem;
+    margin-inline: auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem 0.65rem;
+    font-size: 0.78rem;
+  }
+  .site-footer__copy {
+    color: color-mix(in oklab, var(--muted) 88%, transparent);
+  }
+  .site-footer__dot {
+    opacity: 0.45;
+    user-select: none;
+  }
+  .site-footer__link {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0.15rem 0;
+    font: inherit;
+    color: var(--muted);
+    cursor: pointer;
+    transition: color 0.15s ease;
+  }
+  .site-footer__link:hover,
+  .site-footer__link:focus-visible {
+    color: var(--text);
+  }
+
+  /* Discoverable keyboard shortcuts & About modals */
+  dialog.shortcuts-dialog {
+    inline-size: min(24rem, 92vw);
+    max-inline-size: 92vw;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 0.95rem;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 22px 54px rgb(0 0 0 / 0.34);
+    overflow: hidden;
+  }
+  dialog.about-dialog {
+    inline-size: min(27rem, 92vw);
+  }
+  .about-body {
+    padding: 0.95rem 1.1rem 1.15rem;
+    display: grid;
+    gap: 0.8rem;
+    font-size: 0.86rem;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+  .about-lead {
+    margin: 0;
+    color: var(--text);
+  }
+  .about-pillars {
+    margin: 0;
+    padding-inline-start: 1.1rem;
+    display: grid;
+    gap: 0.45rem;
+  }
+  .about-pillars strong {
+    color: var(--text);
+    font-weight: 600;
+  }
+  dialog.shortcuts-dialog::backdrop {
+    background: rgb(10 12 18 / 0.56);
+    backdrop-filter: blur(3px);
+  }
+  .shortcuts-sheet {
+    display: flex;
+    flex-direction: column;
+  }
+  .shortcuts-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.8rem 1rem;
+    border-block-end: 1px solid var(--border);
+  }
+  .shortcuts-title {
+    margin: 0;
+    font-size: 0.94rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .shortcuts-list {
+    margin: 0;
+    padding: 0.55rem 1rem 0.85rem;
+    display: grid;
+    gap: 0.15rem;
+  }
+  .shortcuts-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding-block: 0.36rem;
+    border-block-end: 1px solid color-mix(in oklab, var(--border) 45%, transparent);
+  }
+  .shortcuts-row:last-child {
+    border-block-end: none;
+  }
+  .shortcuts-row dt {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.28rem;
+    margin: 0;
+  }
+  .shortcuts-row dd {
+    margin: 0;
+    font-size: 0.83rem;
+    color: var(--muted);
+    text-align: end;
+  }
+  .shortcuts-row kbd {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 1.5rem;
+    padding: 0.12rem 0.38rem;
+    border-radius: 0.35rem;
+    border: 1px solid var(--border);
+    background: color-mix(in oklab, var(--bg) 75%, var(--surface));
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    font-weight: 600;
+    line-height: 1.25;
   }
 
   /* Native Modal Dialogs */
